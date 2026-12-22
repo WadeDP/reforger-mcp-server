@@ -17,6 +17,14 @@ public sealed class CaptureTools(WindowCapture capture)
         catch (Exception ex) when (ex is not McpException) { throw new McpException(ex.Message); }
     }
 
+    [McpServerTool(Name = "capture_audio", ReadOnly = false, Destructive = false, OpenWorld = false)]
+    [Description("Save 1-30 seconds of playback from the selected capture_windows process and its descendants to a local stereo WAV. May include received speech. No microphone or desktop capture. Returns path, packet counts and 100 ms RMS and peak levels. Requires Windows build 20348+ x64.")]
+    public async Task<object> Audio(string windowId, int seconds = 5, CancellationToken cancellationToken = default)
+    {
+        try { return await capture.Audio(windowId, seconds, cancellationToken); }
+        catch (Exception ex) when (ex is not (McpException or OperationCanceledException)) { throw new McpException(ex.Message); }
+    }
+
     [McpServerTool(Name = "capture_screenshot", ReadOnly = true, OpenWorld = false)]
     [Description("Capture windowId from capture_windows as PNG content plus metadata. One capture at a time; 10-second deadline.")]
     public async Task<CallToolResult> Screenshot(string windowId,

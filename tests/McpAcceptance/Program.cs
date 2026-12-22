@@ -5,7 +5,7 @@ using ModelContextProtocol.Protocol;
 using ReforgerMcp;
 
 var names = """
-capture_windows capture_screenshot capture_sequence capture_video
+capture_windows capture_screenshot capture_sequence capture_video capture_audio
 engine_targets engine_prepare engine_job engine_cancel engine_diagnostics engine_search engine_function engine_references
 pak_prepare pak_search pak_search_text pak_read pak_extract log_sessions log_read
 workbench_status workbench_script_status workbench_project_context workbench_windows workbench_controls

@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using ReforgerMcp;
 
+if (args is ["--audio-configured", var file, var pid, var seconds]) { await AudioChecks.Configured(file, int.Parse(pid), int.Parse(seconds)); return; }
+if (args is ["--audio-live"]) { await AudioChecks.Live(); return; }
 if (args.Length > 0) {
     Environment.ExitCode = args[0] == "--authoring-live" ? await LiveAuthoring.Run(args) :
         args[0] is "--extension-live" or "--extension-choices-live" ? await LiveExtension.Run(args) : await LiveMaintenance.Run(args);
@@ -11,6 +13,7 @@ CameraChecks.Run();
 AnimationChecks.Run();
 MotionChecks.Run();
 VideoChecks.Run();
+AudioChecks.Run();
 PlayCallbackChecks.Run();
 RuntimeSetupChecks.Run();
 WorldCallbackChecks.Run();
