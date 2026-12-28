@@ -145,7 +145,8 @@ The user works or plays on the same PC. A test must not open a dialog, come to t
 - `workbench_multiplayer` starts clients as inactive windows behind the others. If you must start a client yourself, always pass `-window -nofocus -forceupdate -nothrow`; a server needs `-nothrow`. Without `-forceupdate` an inactive client stands still.
 - Never bring a client or Workbench to the front, click in it or send it keys. `capture_screenshot` works on covered windows, and runtime calls need no focus.
 - Script errors go to the log and the game continues. The MCP server answers any remaining error dialog with Ignore. So no dialog does not mean no error: always read `scriptErrors` or the log.
-- A client holds the mouse only after the user clicks into it; Alt+Tab frees it. If the user reports a locked mouse otherwise, check that the MCP server is running and up to date.
+- Background clients and named Workbenches cannot hold the mouse, not even when the user clicks into them. To play by hand, the user needs a client without `-nofocus`. If a mouse is still locked, check that the MCP server is running and up to date.
+- This works only on the diagnostic client. Never hook, patch or open the normal game (`ArmaReforgerSteam.exe`): anti-cheat protects it.
 
 `Dedicated server is not correctly configured to connect to the BI backend` comes from the base game on every local dedicated server when a script asks for a player's identity. Ignore it there. The identity is then empty, so code that stores data by player identity needs a fallback for local tests.
 

@@ -41,8 +41,8 @@ internal static partial class GameProcesses
         return result.OrderBy(g => g.ProcessId).ToArray();
     }
 
-    internal static bool IsGame(string name) => name.StartsWith("ArmaReforger", StringComparison.OrdinalIgnoreCase) &&
-        !name.StartsWith("ArmaReforgerWorkbench", StringComparison.OrdinalIgnoreCase) && !name.EndsWith("_BE", StringComparison.OrdinalIgnoreCase);
+    // Servers and diagnostic clients. Never the normal game or its launcher: anti-cheat protects them, so they are not opened.
+    internal static bool IsGame(string name) => name.StartsWith("ArmaReforgerServer", StringComparison.OrdinalIgnoreCase) || name.Equals(GameMouse.Executable, StringComparison.OrdinalIgnoreCase);
 
     internal static string Role(string name, string[] args) =>
         Has(args, "client") ? "client" : Has(args, "server") || Has(args, "config") || name.StartsWith("ArmaReforgerServer", StringComparison.OrdinalIgnoreCase) ? "server" : "game";

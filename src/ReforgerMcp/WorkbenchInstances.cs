@@ -41,7 +41,7 @@ internal sealed class WorkbenchContext
 // Owns the process -> context mapping and the durable records of managed launches.
 public sealed partial class WorkbenchInstances
 {
-    internal const string LogSourcePrefix = "instance-";
+    internal const string LogSourcePrefix = "instance-", Folder = "workbench-instances";
     internal const string OptionalProcess = "Workbench processId; required when several editors run.";
     private const int PortCount = 100;
     private const int ExitedCapacity = 16;
@@ -69,7 +69,7 @@ public sealed partial class WorkbenchInstances
         }
     }
 
-    private string Root => Path.Combine(configuration.DataDirectory, "workbench-instances");
+    private string Root => Path.Combine(configuration.DataDirectory, Folder);
 
     // IDs name their process so that follow-up calls carrying only an ID reach the right editor.
     internal static string NewId(int processId) => $"p{processId}-{Guid.NewGuid():N}";

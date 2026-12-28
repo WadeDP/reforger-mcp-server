@@ -14,8 +14,9 @@ internal static partial class NativeWorkbench
         ("ShowWindow", 0x90f08), ("SetWindowPos", 0x91240)
     ];
     // The embedded game confines the cursor to its viewport when Play starts, even while another program is in front.
-    private static readonly (string Name, int Rva)[] CursorImports = [("ClipCursor", 0x2be9418)];
-    internal const int CursorKind = 8; // The stub that follows the eight focus stubs.
+    private static readonly (string Name, int Rva)[] CursorImports = [("ClipCursor", 0x2be9418), ("SetCursorPos", 0x2be9498),
+        ("SetForegroundWindow", 0x2be9320), ("SetActiveWindow", 0x2be9330), ("BringWindowToTop", 0x2be9348)];
+    internal const int CursorKind = 8; // The stubs that follow the eight focus stubs, in the order above.
     private const string CursorHash = "a81dd4ca52ebbca584d56fe4968c4a12f2f80f2ac7a0c0a176b68ea23294c9b6";
     private const int FocusStride = 512, FocusAllocation = 8192;
     private static readonly byte[] FocusMagic = Encoding.ASCII.GetBytes("RSTFOC01");
@@ -193,18 +194,23 @@ internal static partial class NativeWorkbench
             var control = Read(data, 80);
             if (control[9] != 1 || control[10] != 1) throw new InvalidOperationException("Background focus installation did not complete; policy remains disabled. Restart Workbench after preserving work.");
             if (control[8] > 1) throw new InvalidOperationException("Invalid background focus control state.");
+            if (kind == CursorKind && control[11] == 0 && IsNamedInstance(process)) Write(data + 11, [control[11] = 1]);
             if (action is "enable" or "disable")
             {
                 control[8] = action == "enable" ? (byte)1 : (byte)0;
                 Write(data + 8, [control[8]]);
             }
-            return new(control[8] == 1 ? "enabled" : "disabled", process.Id,
+            return new(control[8] == 0 ? "disabled" : control[11] == 1 ? "always" : "enabled", process.Id,
                 imports.Select((f, i) => (object)new { api = f.Name, count = BitConverter.ToUInt64(control, 16 + i * 8) }).ToArray(),
                 "Qt Windows platform in this Workbench process until exit. Background activation/raising and explicit flashing are suppressed; foreground use passes through. Manual switching remains available. disable allows exceptions; enable restores suppression.",
                 "Before attachment, separate game clients, native non-Qt dialogs and OS-initiated activation are outside this policy. Background show requests retain the current window size and maximized state.");
         }
         finally { N.CloseHandle(hp); }
     }
+
+    // An editor that a chat opened for itself; the user's own editor keeps the mouse while it is in front.
+    private static bool IsNamedInstance(Process process) =>
+        MultiplayerProcess.Option(MultiplayerProcess.Arguments(process.Handle).Item1, "profile")?.Contains(WorkbenchInstances.Folder, StringComparison.OrdinalIgnoreCase) == true;
 
     // Lower case: these are the names in the tool's answer.
     private sealed record FocusState(string state, int processId, object[]? suppressedCalls = null, string? scope = null, string? limits = null);
@@ -221,6 +227,8 @@ internal static partial class NativeWorkbench
         {
             // A null rectangle releases the cursor, which is always allowed.
             e.B(0x48, 0x85, 0xc9); e.J(0x84, "pass");
+            // A test editor never confines it, not even in front.
+            e.B(0x80, 0x78, 11, 0); e.J(0x85, "block");
         }
         if (index == 5)
         {
@@ -235,10 +243,11 @@ internal static partial class NativeWorkbench
             e.B(0x48, 0xb8); e.Q(windowPid); e.B(0xff, 0xd0);
             e.B(0x81, 0x7c, 0x24, 0x40); e.B(BitConverter.GetBytes(pid)); e.J(0x84, "pass");
         }
+        e.Label("block");
         e.B(0x48, 0xb8); e.Q(data + 16 + (counter ?? index) * 8); e.B(0xf0, 0x48, 0xff, 0x00);
-        if (index is 0 or 1 or 2 or 3 or 5 or CursorKind)
+        if (index is 0 or 1 or 2 or 3 or 5 or >= CursorKind)
         {
-            e.B(0xb8, (byte)(index is 3 or CursorKind ? 1 : 0), 0, 0, 0);
+            e.B(0xb8, (byte)(index is 3 or >= CursorKind ? 1 : 0), 0, 0, 0);
             e.B(0x48, 0x81, 0xc4, 0xa8, 0, 0, 0, 0xc3);
         }
         else if (index == 7)

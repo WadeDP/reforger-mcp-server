@@ -38,9 +38,11 @@ Diagnostic builds stop behind a modal dialog on each script error (`Virtual mach
 
 Clients also get `-window -nofocus -forceupdate`, the options of the base game's own automated tests. `GameWindows.cs` moves a `-nofocus` client behind the other windows when it opens.
 
-A client confines the cursor to its window on every frame while it believes it is active. It takes that from `WM_ACTIVATEAPP`, which can arrive although Windows refused the activation; the client then holds the mouse from the background until it closes. While a diagnostic client runs, `GameWindows.cs` checks the cursor area every 200 ms and sends a background client that holds it the missing deactivation. In the live test on 2026-12-28 the mouse stayed locked without this and was free after 0.06 seconds with it. A client the user clicks into keeps the mouse as usual.
+A client confines the cursor to its window on every frame while it believes it is active, which can be wrong: it also happens after an activation that Windows refused. So `GameMouse.cs` takes the ability away. When the window of a background client is created, before it is shown, its calls to `ClipCursor`, `SetCursorPos`, `SetForegroundWindow`, `SetActiveWindow` and `BringWindowToTop` are redirected to a stub in its import table. In the live test on 2026-12-28 the cursor was free in all samples (one every few milliseconds) from client start through three forced activations; without it the mouse stayed locked. The mouse also stays free when the user clicks into such a client. For playing in a client by hand, start one without `-nofocus`.
 
-Workbench confines the cursor when Play starts, for about half a second even in the background. The [background policy](workbench-focus.md) blocks that call while another program is in front.
+This applies only to `ArmaReforgerSteamDiag.exe` started with `-nofocus`. The BattlEye service was not running during these tests. The normal game (`ArmaReforgerSteam.exe`) and its launcher are never opened, read or changed, and are not listed by the status tools. Changing the memory of a protected game could lead to a ban, so keep it this way.
+
+Workbench confines the cursor when Play starts, for about half a second even in the background. The [background policy](workbench-focus.md) blocks that, always in a named editor and otherwise while another program is in front.
 
 ## Test server
 

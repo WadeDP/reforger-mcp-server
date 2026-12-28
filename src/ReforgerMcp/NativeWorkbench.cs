@@ -968,7 +968,7 @@ internal static partial class NativeWorkbench
         public void J(byte condition, string label, bool always = false) { if (always) B(0xe9); else B(0x0f, condition); jumps.Add((bytes.Count, label)); B(0, 0, 0, 0); }
         public byte[] Done() { var b = bytes.ToArray(); foreach (var (p, l) in jumps) BitConverter.GetBytes(labels[l] - p - 4).CopyTo(b, p); return b; }
     }
-    static class N
+    internal static class N
     {
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] public static extern nint OpenEvent(uint access, bool inherit, string name);
         [DllImport("kernel32", SetLastError = true)] public static extern nint OpenProcess(uint access, bool inherit, int pid);

@@ -45,6 +45,13 @@ try
     Check(clip(0) == 77 && calls == 1 && observed[0] == 0, "background cursor release passed");
     foregroundPid = 100;
     Check(clip(456) == 77 && calls == 2 && observed[0] == 456, "foreground cursor confinement passed");
+    Marshal.WriteByte(data, 11, 1);
+    Check(clip(456) == 1 && clip(0) == 77 && calls == 3, "test editor never confines the cursor, release passes");
+    Marshal.WriteByte(data, 11, 0); foregroundPid = 999;
+    var move = Stub<Two>(NativeWorkbench.CursorKind + 1, two);
+    Check(move(0, 5) == 1 && calls == 0, "background cursor move blocked, also to x=0");
+    foregroundPid = 100;
+    Check(move(3, 5) == 77 && calls == 1, "foreground cursor move passed");
     foregroundPid = 999;
     var show = Stub<Two>(6, two);
     foreach (var command in new[] { 1, 3, 5, 9, 10 })

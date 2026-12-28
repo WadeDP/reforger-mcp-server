@@ -206,7 +206,9 @@ try
     string[] client = ["game.exe", "-client", "-rpl-reconnect", "-profile", "PeerPlugin1", "-reforgerMcp", "a", "-profile", "C:/i/client1", "-client", "127.0.0.1:2105"];
     Check(GameProcesses.Role("ArmaReforgerSteamDiag", client) == "client" && GameProcesses.TargetPort(client) == 2105 && GameProcesses.TargetPort(["x", "-client", "-nofocus"]) == 2001, "client target port from last option, stock default otherwise");
     Check(MultiplayerProcess.LogRoot(client) == Path.Combine("C:/i/client1", "logs"), "client log directory from last profile");
-    Check(GameProcesses.Role("ArmaReforgerServerDiag", ["x", "-server", "w.ent"]) == "server" && !GameProcesses.IsGame("ArmaReforgerWorkbenchSteamDiag") && !GameProcesses.IsGame("ArmaReforger_BE"), "servers classified, editors and launchers excluded");
+    Check(GameProcesses.Role("ArmaReforgerServerDiag", ["x", "-server", "w.ent"]) == "server" && !GameProcesses.IsGame("ArmaReforgerWorkbenchSteamDiag") && !GameProcesses.IsGame("ArmaReforger_BE") && !GameProcesses.IsGame("ArmaReforgerSteam"), "servers classified, editors and launchers excluded");
+    Check(GameMouse.Applies("ArmaReforgerSteamDiag", ["x", "-client", "-nofocus"]) && !GameMouse.Applies("ArmaReforgerSteamDiag", ["x"]) &&
+        !GameMouse.Applies("ArmaReforgerSteam", ["x", "-nofocus"]) && !GameMouse.Applies("ArmaReforger_BE", ["x", "-nofocus"]), "mouse is taken only from background test clients, never the normal game");
     using (var socket = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)))
         Check(GameProcesses.UdpPorts()[Environment.ProcessId].Contains(((System.Net.IPEndPoint)socket.Client.LocalEndPoint!).Port), "UDP port owner observed");
     Directory.CreateDirectory(Path.Combine(a.Directory, "client1", "logs"));
