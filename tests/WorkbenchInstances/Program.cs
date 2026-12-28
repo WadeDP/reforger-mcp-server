@@ -96,6 +96,26 @@ try
     Check(MultiplayerProcess.Option(testArguments, "addonsDir")!.StartsWith(Path.Combine(serverFolder, "addons") + ",C:/copies/topic,") && testArguments.Contains("-nothrow") && testArguments.Contains("-myTest") &&
         MultiplayerProcess.Option(testArguments, "maxFPS") == "30" && MultiplayerProcess.Option(testArguments, "addr") == "127.0.0.1:2301" && GameProcesses.Role("ArmaReforgerServerDiag", testArguments) == "server",
         "test server uses its own game data, then copies, and caller arguments win over defaults");
+
+    // Reports of finished tests.
+    LogEvent Printed(string text, string category = "SCRIPT", string severity = "info") => new(1, category, severity, $"10:00:00.000 {category} {(severity == "error" ? "(E)" : "")}: {text}");
+    Check(TestReports.Verdict("MYTEST", Printed("MYTEST PASS hits=3")) == "PASS" && TestReports.Verdict("MYTEST", Printed("MYTEST FAIL no spawn")) == "FAIL" &&
+        TestReports.Verdict("MYTEST", Printed("MYTEST PASSED")) is null && TestReports.Verdict("MYTEST", Printed("MYTEST2 PASS")) is null && TestReports.Verdict("MYTEST", Printed("MYTEST PASS", "ENGINE")) is null &&
+        TestReports.Line("MYTEST", Printed("MYTEST speed=4")) == "MYTEST speed=4", "only the test's own script lines give a verdict");
+    Check(TestReports.Create(1, "MYTEST", null, "exited", 5, [], []) is var none && (string?)none["result"] == "no_result" && (string?)none["end"] == "exited" &&
+        (string?)TestReports.Create(1, "MYTEST", "PASS", "exited", 5, ["MYTEST PASS"], [Printed("broken", severity: "error")])["result"] == "pass", "a test that ends without a verdict is not a pass");
+    var many = TestReports.Create(1, "MYTEST", "FAIL", "exited", 5, [.. Enumerable.Range(0, 30).Select(i => "MYTEST " + i)], [Printed("broken", severity: "error")]);
+    Check(many["lines"]!.AsArray().Count == 20 && (int)many["omittedLines"]! == 10 && (string)many["lines"]![19]! == "MYTEST 29" && many["scriptErrors"]!.AsArray().Count == 1, "report is bounded and keeps the newest lines and script errors");
+    TestReports.Clear(configuration, 999_990);
+    foreach (var (id, editor) in new (int, int?)[] { (999_990, 7), (999_991, 8), (999_992, null) }) TestReports.Write(configuration, TestReports.Create(id, "MYTEST", "PASS", "exited", 1, [], []), editor);
+    Check(TestReports.Unread(configuration, 7).Count == 1 && TestReports.Unread(configuration, 7).Count == 0 && TestReports.Unread(configuration, 9).Count == 0, "a result is announced once, and only to the editor it was started for");
+    Check(TestReports.Read(configuration, 999_990, true) is null && TestReports.Read(configuration, 999_990) is not null && TestReports.Read(configuration, 999_992, true) is not null, "an announced result can still be read on request");
+    TestReports.Clear(configuration, 999_990);
+    Check(TestReports.Read(configuration, 999_990) is null && TestReports.Read(configuration, 999_991) is not null, "a reused process ID does not return an old result");
+    var printed = new StringWriter();
+    Check(await TestReports.WaitCommand(configuration, [999_991, 999_992], printed) == 0 && printed.ToString().Trim().Split('\n').Length == 2, "wait command prints one line per test and succeeds when all pass");
+    TestReports.Write(configuration, TestReports.Create(999_993, "MYTEST", "FAIL", "exited", 1, [], []), null);
+    Check(await TestReports.WaitCommand(configuration, [999_993], TextWriter.Null) == 2, "wait command reports a failed test in its exit code");
     Check(GameIsolation.Quiet("") == "-nothrow" && GameIsolation.Quiet("-x 1") == "-x 1 -nothrow" && GameIsolation.Quiet("-NoThrow -x") == "-NoThrow -x", "error dialogs switched off once, other parameters kept");
 
     // Names and ports.

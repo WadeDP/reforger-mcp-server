@@ -33,6 +33,9 @@ try
         return await new ConsoleLogs(watched, new WorkbenchInstances(watched)).Watch(int.Parse(args[3]), Value("--match"), args.Contains("--once"),
             Value("--start-line") is { } line ? int.Parse(line) : null, Console.Out, CancellationToken.None);
     }
+    // ReforgerMcp --config <json> --wait-test <processId> [<processId> ...]
+    if (args.Length >= 4 && args[0] == "--config" && args[2] == "--wait-test")
+        return await TestReports.WaitCommand(Configuration.Load(args[1]), [.. args[3..].Select(int.Parse)], Console.Out);
     var serveHttp = args.Length == 3 && args[2] == "--serve-http";
     if (args.Length < 2 || args[0] != "--config" || (args.Length != 2 && !serveHttp && !(args.Length == 4 && args[2] is "--prepare" or "--setup-runtime")))
         throw new ArgumentException("Usage: ReforgerMcp --config <json-path> [--serve-http | --setup-runtime <status|install|enable> | --prepare <target|all> | --hook-update <request.json>] | --check-config <json-path>");
@@ -77,7 +80,8 @@ try
         if (serveHttp) mcp.WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
         else mcp.WithStdioServerTransport();
         mcp.WithRequestFilters(filters => filters.AddCallToolFilter(next =>
-            (request, token) => activityLifetime.Log!.Invoke(request, ToolOutput.ExplainArguments(next), token))
+            async (request, token) => await activityLifetime.Log!.Invoke(request, async (inner, innerToken) =>
+                TestReports.Announce(config, inner.Params, await ToolOutput.ExplainArguments(next)(inner, innerToken)), token))
             // A stable order keeps the client's cached prompt valid across server restarts.
             .AddListToolsFilter(next => async (request, token) =>
             {

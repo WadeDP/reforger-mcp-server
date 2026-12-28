@@ -115,18 +115,23 @@ Use the base game's `{96A8AF57260A7392}worlds/MP/MpTest/MpTest.ent` unless the t
 
 `test_server(action="start", projectPath)` runs the saved addon in a windowless dedicated server, without an editor or dialogs. It compiles scripts once at start, so you can go on editing and reloading the same addon in your Workbench while it runs. It is also the fastest compile check: about 1.5 seconds without an editor.
 
-Measured with a 60-second test and three script changes: 94 seconds one after another, 80 with the test in a second Workbench, 72 with `test_server`. With eight changes it was 136 against 77. `test_server` used the fewest calls and 0.7 GB, against 1.4 GB for another Workbench.
+Measured on 2026-12-28 with 60-second tests: eight script changes with one test took 136 seconds one after another and 77 with `test_server`. Eight changes that were all tested took 144 seconds overlapped, with the coding done after 84; one after another that is about 9 minutes. A server uses about 0.7 GB, another Workbench 1.4 GB or more.
 
-1. **Make the test run itself.** In the test addon, start it only when `System.IsCLIParam("myTest")` is true and print one unique result line, such as `MYTEST PASS` or `MYTEST FAIL <reason>`. End with `GetGame().RequestClose()`.
-2. **Start it** with `world` and `parameters=["-myTest"]`. Fix `scriptErrors` before going on.
-3. **Continue with other work.** Nothing needs watching: the result stays in the log. Do not spend a subagent on waiting.
-4. **Collect it** at the next natural pause with `log_wait(processId, query="MYTEST", startLine=1)`, which also works after the server has closed, and always before reporting the work as done. Its `scriptErrors` list what broke on the way.
+1. **Make the test run itself.** In the test addon, start it only when `System.IsCLIParam("MYTEST")` is true. Print what you will want to know as `MYTEST <name>=<value>` lines while it runs, then one last line: `MYTEST PASS` or `MYTEST FAIL <reason>`. That line ends the test and stops the server. Give every wait inside the test its own time limit, so a stuck test fails with a reason.
+2. **Start it** with `test="MYTEST"` and `workbenchProcessId=<your editor>`. Fix `scriptErrors` from the start before going on.
+3. **Let it wake you.** If your client continues when a background command ends, run the returned `wake` command in the background. It ends with the test and prints the report. Do not add other watchers, and do not spend a subagent on waiting.
+4. **Keep working.** Start the next change at once. Without the wake command the report still arrives: it is attached as `finishedTests` to your next call with your editor's `processId`.
+5. **Act on each report when it arrives.** On `fail`, `no_result` or new `scriptErrors`, finish the current edit, then fix that before starting more tests. Results of later changes that contain the same fault do not count.
+6. **When nothing is left to do**, call `test_server(action="wait", processIds=[...])` once per outstanding result instead of asking for status. Never report work as done with a test outstanding.
+
+**One test per change.** Each server keeps the version it started with, so do not wait for test 1 before making change 2. Reload, check quickly, start that change's test, and go on. The tool refuses a start when memory is short. Do not wait then: make the next change, and let the next test cover both. Print a version or feature word in the result line, so each report names what it tested. Combine changes in one test when they are small or belong together, and shorten a test when a few seconds prove the same.
 
 | Situation | Do this |
 | --- | --- |
 | Test longer than about 20 seconds, and the next work does not depend on it | Overlap them. |
-| The result decides what to build next, or the next change replaces the code under test | Wait for it. |
-| Several independent tests | Start up to four servers at once, if about 0.7 GB each is free. |
+| The result decides what to build next | Wait for it, or work on another part meanwhile. |
+| Several independent checks | One server each, started together. See below when memory is short. |
+| The test measures performance or exact timing | Run it alone. Other servers and a reload take processor time from it. |
 | The next work changes prefabs, layouts or worlds the test uses | Wait, or test [a separate copy](#two-editors-on-one-addon): resources load when first used, unlike scripts. |
 | The test needs a screen, input, sound, a local player or editor tools | Use Play in your Workbench. If it is long, open a separate copy as a second instance. |
 
@@ -167,7 +172,7 @@ Every action already returns its final state, so do not confirm it with a status
 | When does a delayed effect, a mission start or a player join happen? | `log_wait(processId, query, startLine=<nextLine of the action>)`. If nothing prints it, add a temporary `Print` with a unique word. |
 | Is the new editor ready? | `workbench_runtime_setup(action="wait")` |
 | Is a `pending` action finished? | Call its `poll` tool once. It holds the request until something changes. |
-| What was the result of a long test? | [Work while a test runs](#work-while-a-test-runs), or the background watch below |
+| What was the result of a long test? | Nothing: the report [comes to you](#work-while-a-test-runs) |
 
 A status call is right in four cases: at the start of a task with unknown state, after someone else may have changed the editor, after an uncertain or failed result, and before a step that would be harmful in the wrong state.
 

@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -11,7 +13,8 @@ namespace ReforgerMcp;
 public sealed class TestServer(Configuration configuration, WorkbenchInstances instances)
 {
     internal const string Marker = "test", DefaultWorld = "worlds/MP/MpTest/MpTest.ent";
-    private const int FirstPort = 2301, Limit = 4;
+    private const int FirstPort = 2301, Limit = 8;
+    private const ulong MinimumFreeMemory = 1_500_000_000; // A server needs about 0.7 GB; the rest keeps the editor and the PC usable.
     private const string Online = "Entered online game state";
     private static readonly TimeSpan StartWait = TimeSpan.FromSeconds(45); // Below the usual 60-second client limit.
     private readonly SemaphoreSlim gate = new(1);
@@ -36,7 +39,7 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
         return start;
     }
 
-    internal async Task<object> Start(string projectPath, string world, string[] parameters, int maxMinutes, CancellationToken ct)
+    internal async Task<object> Start(string projectPath, string world, string[] parameters, int maxMinutes, string? test, int? workbench, CancellationToken ct)
     {
         var config = configuration.Workbench ?? throw new InvalidOperationException("Workbench is not configured.");
         projectPath = Path.GetFullPath(projectPath);
@@ -44,12 +47,18 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
         if (!world.EndsWith(".ent", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("world must be a .ent resource.");
         if (maxMinutes is < 1 or > 240) throw new ArgumentException("maxMinutes must be 1-240.");
         if (parameters.Length > 32 || parameters.Any(p => p.Length is 0 or > 500 || p.Any(char.IsControl))) throw new ArgumentException("parameters: at most 32 non-empty arguments.");
+        if (test is not null)
+        {
+            if (!Regex.IsMatch(test, "^[A-Za-z][A-Za-z0-9_]{2,40}$")) throw new ArgumentException("test must be 3-41 letters, digits or underscores.");
+            parameters = [.. parameters, "-" + test];
+        }
         Process process; int port; string profile;
         await gate.WaitAsync(ct);
         try
         {
             foreach (var (id, entry) in running.ToArray()) if (entry.Process.HasExited) { entry.Process.Dispose(); running.Remove(id); }
-            if (running.Count >= Limit) throw new InvalidOperationException($"{Limit} test servers are running. Stop one first: {string.Join(", ", running.Keys)}.");
+            if (running.Count >= Limit) throw new InvalidOperationException($"{Limit} test servers are running. Go on with the next change and test both together when one ends.");
+            if (FreeMemory() is { } free && free < MinimumFreeMemory) throw new InvalidOperationException($"Only {free / 1e9:0.0} GB of memory is free. Go on with the next change and test both together when a running test ends.");
             var used = GameProcesses.UdpPorts().Values.SelectMany(p => p).Concat(running.Values.Select(r => r.Port)).ToHashSet();
             port = Enumerable.Range(FirstPort, 200).First(p => !used.Contains(p));
             profile = Path.Combine(configuration.DataDirectory, "test-servers", port.ToString());
@@ -59,9 +68,9 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
             process.OutputDataReceived += (_, _) => { }; process.ErrorDataReceived += (_, _) => { };
             process.BeginOutputReadLine(); process.BeginErrorReadLine();
             running.Add(process.Id, (process, port));
+            TestReports.Clear(configuration, process.Id);
         }
         finally { gate.Release(); }
-        _ = StopLater(process, TimeSpan.FromMinutes(maxMinutes));
         var events = new List<LogEvent>();
         LogFollower? follower = null;
         var watch = Stopwatch.StartNew();
@@ -83,9 +92,88 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
         var errors = ConsoleLogs.FailedCompilation(events) is { } failed ? new JsonArray([.. failed.Select(e => (JsonNode?)e)]) : LogEvent.ScriptErrors(events.Where(e => e.ScriptError));
         if (errors.Count > 0) result["scriptErrors"] = errors;
         if (state is "compile_failed") Kill(process);
-        else if (state is "running" or "starting") result["next"] = $"Continue working; log_wait(processId, startLine=1) returns the result line whenever it is written. Stops by itself after {maxMinutes} min.";
-        else result["log"] = new JsonArray([.. events.TakeLast(8).Select(e => (JsonNode?)e.ToString())]);
+        else
+        {
+            _ = Follow(process, profile, follower, events, test, workbench, TimeSpan.FromMinutes(maxMinutes) - watch.Elapsed);
+            result["wake"] = WaitCommand(process.Id);
+        }
+        if (state is "exited") result["log"] = new JsonArray([.. events.TakeLast(8).Select(e => (JsonNode?)e.ToString())]);
         return result;
+    }
+
+    // Reads the log until the test has its verdict, the process ends or the time is up, then stops the server and files the report.
+    private async Task Follow(Process process, string profile, LogFollower? follower, List<LogEvent> started, string? test, int? workbench, TimeSpan left)
+    {
+        var watch = Stopwatch.StartNew();
+        var lines = new List<string>();
+        var errors = new List<LogEvent>();
+        string? verdict = null;
+        var end = "exited";
+        void Take(IEnumerable<LogEvent> events)
+        {
+            foreach (var entry in events)
+            {
+                if (entry.ScriptError && errors.Count < 2000) errors.Add(entry);
+                if (test is null || TestReports.Line(test, entry) is not { } line) continue;
+                if (lines.Count < 1000 || TestReports.Verdict(test, entry) is not null) lines.Add(line);
+                verdict ??= TestReports.Verdict(test, entry);
+            }
+        }
+        try
+        {
+            Take(started);
+            while (true)
+            {
+                var exited = process.HasExited;
+                if (follower is null && MultiplayerProcess.Sessions(Path.Combine(profile, "logs"), process.StartTime.ToUniversalTime()).FirstOrDefault() is { } session)
+                    follower = new(Path.Combine(profile, "logs", Path.GetFileName(session), "console.log"), 1);
+                if (follower is not null) Take(follower.Drain());
+                if (verdict is not null || exited) break;
+                if (watch.Elapsed >= left) { end = "time_limit"; break; }
+                await Task.Delay(100);
+            }
+            if (verdict is not null && !process.HasExited)
+            {
+                await Task.Delay(300); // Errors written right behind the verdict still count.
+                Take(follower!.Drain());
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { end = "log_unreadable: " + ex.Message; }
+        Kill(process);
+        try { TestReports.Write(configuration, TestReports.Create(process.Id, test, verdict, end, watch.Elapsed.TotalSeconds, lines, errors), workbench); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("Test report not written: " + ex.Message); }
+    }
+
+    // Returns as soon as one of the tests has a result.
+    internal async Task<object> Wait(int[] processIds, TimeSpan timeout, CancellationToken ct)
+    {
+        if (processIds.Length is 0 or > 20) throw new ArgumentException("processIds: 1-20 test servers.");
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            var before = processIds.Where(TestReports.Alive).ToArray();
+            // A result that was already announced does not end the wait for the others.
+            var unreadOnly = before.Length > 0 && watch.Elapsed < timeout;
+            var finished = new JsonArray([.. processIds.Select(id => (JsonNode?)TestReports.Read(configuration, id, unreadOnly)).Where(r => r is not null)]);
+            var known = finished.Select(r => r!["processId"]!.GetValue<int>()).ToHashSet();
+            var pending = before.Where(id => !known.Contains(id)).ToArray();
+            if (finished.Count > 0 || pending.Length == 0 && watch.Elapsed > TimeSpan.FromSeconds(3) || watch.Elapsed >= timeout)
+            {
+                var result = new JsonObject { ["state"] = finished.Count > 0 ? "finished" : pending.Length > 0 ? "running" : "no_report" };
+                if (finished.Count > 0) result["finishedTests"] = finished;
+                if (pending.Length > 0) result["running"] = new JsonArray([.. pending.Select(p => (JsonNode?)p)]);
+                return result;
+            }
+            await Task.Delay(100, ct);
+        }
+    }
+
+    private static string WaitCommand(int processId)
+    {
+        static string Quote(string path) => path.Replace('\\', '/') is var p && p.Contains(' ') ? $"\"{p}\"" : p;
+        var arguments = Environment.GetCommandLineArgs();
+        var at = Array.IndexOf(arguments, "--config");
+        return $"{Quote(Environment.ProcessPath!)} --config {Quote(Path.GetFullPath(at > 0 && at + 1 < arguments.Length ? arguments[at + 1] : "configuration.json"))} --wait-test {processId}";
     }
 
     internal object Stop(int processId)
@@ -108,11 +196,13 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
         try { process.Kill(); process.WaitForExit(5000); }
         catch (InvalidOperationException) { } // Already ended.
     }
-    private static async Task StopLater(Process process, TimeSpan after)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatus { public uint Length, Load; public ulong TotalPhysical, FreePhysical, TotalPage, FreePage, TotalVirtual, FreeVirtual, FreeExtended; }
+    [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+    private static ulong? FreeMemory()
     {
-        try { await process.WaitForExitAsync(new CancellationTokenSource(after).Token); }
-        catch (OperationCanceledException) { Kill(process); }
-        catch (InvalidOperationException) { }
+        var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+        return GlobalMemoryStatusEx(ref status) ? status.FreePhysical : null;
     }
 }
 
@@ -120,19 +210,23 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
 public sealed class TestServerTools(TestServer servers)
 {
     [McpServerTool(Name = "test_server", ReadOnly = false, Destructive = true, OpenWorld = false)]
-    [Description("action=start runs an addon in a windowless dedicated server and returns when it is online, with startup script errors. It keeps the scripts it started with, so editing and reloading the addon in Workbench does not disturb it. No editor, dialogs or player; a client can join its port. Read results with log_wait. action=stop ends it by processId.")]
+    [Description("action=start runs an addon in a windowless dedicated server and returns when it is online, with startup script errors. It keeps the scripts it started with, so editing and reloading the addon in Workbench does not disturb it. No editor, dialogs or player; a client can join its port. With test, a script line \"<test> PASS\" or \"<test> FAIL <reason>\" ends it, and the report (result, all lines starting with <test>, script errors) comes back by itself: attached to your next call with workbenchProcessId, by running the returned wake command in the background, or with action=wait. action=stop ends servers early.")]
     public async Task<object> Run(string action, [Description("Absolute .gproj path (start)")] string? projectPath = null,
         [Description("World resource; the default is small and has a game mode, factions and spawn points")] string world = TestServer.DefaultWorld,
         [Description("Extra launch arguments, such as [\"-myTest\"] read in script with System.IsCLIParam(\"myTest\")")] string[]? parameters = null,
-        int maxMinutes = 15, int? processId = null, CancellationToken cancellationToken = default)
+        int maxMinutes = 15, [Description("Unique word; also passed to the game as launch argument -<test>")] string? test = null,
+        [Description("Your own editor (start): results are attached to its next call")] int? workbenchProcessId = null,
+        [Description("Servers to wait for or stop; wait returns when the first one has a result")] int[]? processIds = null,
+        [Description("1-50, for wait")] int timeoutSeconds = 45, CancellationToken cancellationToken = default)
     {
         try
         {
             return action switch
             {
-                "start" => await servers.Start(projectPath ?? throw new ArgumentException("projectPath is required."), world, parameters ?? [], maxMinutes, cancellationToken),
-                "stop" => servers.Stop(processId ?? throw new ArgumentException("processId is required.")),
-                _ => throw new ArgumentException("action must be start or stop.")
+                "start" => await servers.Start(projectPath ?? throw new ArgumentException("projectPath is required."), world, parameters ?? [], maxMinutes, test, workbenchProcessId, cancellationToken),
+                "wait" => await servers.Wait(processIds ?? throw new ArgumentException("processIds is required."), TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 50)), cancellationToken),
+                "stop" => new { servers = (processIds ?? throw new ArgumentException("processIds is required.")).Select(servers.Stop).ToArray() },
+                _ => throw new ArgumentException("action must be start, wait or stop.")
             };
         }
         catch (Exception ex) when (ex is not (McpException or OperationCanceledException)) { throw new McpException(ex.Message); }

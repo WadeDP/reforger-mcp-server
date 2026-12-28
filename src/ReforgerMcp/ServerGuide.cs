@@ -12,7 +12,7 @@ internal static class ServerGuide
         - Check an addon on disk for broken links, GUIDs, classes and labels: addon_check.
         - Editor: workbench_status, workbench_open_project, workbench_runtime_setup, workbench_reload_scripts, workbench_open_world, workbench_play, and entity and prefab tools.
         - Live game: workbench_runtime_inspect, workbench_runtime_call (batch with calls), workbench_multiplayer, log_read, log_wait.
-        - Long or automated tests: test_server runs an addon without an editor while you keep working.
+        - Long or automated tests: test_server runs an addon without an editor while you keep working; the result comes to you.
         - Seeing it: capture_windows, capture_screenshot, workbench_camera. Native engine internals: engine_* tools.
 
         Rules:

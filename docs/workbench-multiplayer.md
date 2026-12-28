@@ -36,7 +36,19 @@ Diagnostic builds stop behind a modal dialog on each script error (`Virtual mach
 
 ## Test server
 
-`test_server(action="start", projectPath, world?, parameters?, maxMinutes?)` starts `ArmaReforgerServerDiag.exe` without a window, editor or dialog, on the first free UDP port from 2301, with its own profile in `<dataDirectory>/test-servers/<port>`. It returns `running` when the server is online, or `compile_failed` with the errors, and ends the server after `maxMinutes` (15). At most four run at once. `workbench.serverExecutable` is only needed when the server is not installed beside the tools. A server survives a restart of the MCP server, but then has no time limit; `action="stop"` still recognizes it.
+`test_server(action="start", projectPath, world?, parameters?, maxMinutes?)` starts `ArmaReforgerServerDiag.exe` without a window, editor or dialog, on the first free UDP port from 2301, with its own profile in `<dataDirectory>/test-servers/<port>`. It returns `running` when the server is online, or `compile_failed` with the errors, and ends the server after `maxMinutes` (15). `workbench.serverExecutable` is only needed when the server is not installed beside the tools. A server survives a restart of the MCP server, but then has no time limit or report; `action="stop"` still recognizes it.
+
+### Results without polling
+
+With `test="MYTEST"`, the server gets the launch argument `-MYTEST`. The first script line `MYTEST PASS` or `MYTEST FAIL <reason>` ends the test: the MCP server stops the game and writes one report to `<dataDirectory>/test-servers/results`. It holds the result, duration, every line that starts with `MYTEST` (newest 20) and the script errors. A test that ends without such a line is `no_result`, never a pass. Reports are kept for two days.
+
+The report reaches the chat by whichever way comes first:
+
+- **Attached.** Start the test with `workbenchProcessId`. The next call of any tool with that `processId` returns the report as `finishedTests` in an extra text block. The shared HTTP transport keeps no sessions, so the editor identifies the chat.
+- **Wake.** `start` returns a `wake` command, `ReforgerMcp --config <json> --wait-test <processId> [...]`. It prints one line per test and ends with the last one, with exit code 0 if all passed and 2 otherwise. A client that is woken by finished background commands needs no call to wait. It needs no running server or key.
+- **Wait.** `action="wait", processIds=[...]` returns when the first unread result arrives, or after `timeoutSeconds`.
+
+Each server keeps the scripts it started with, so a test per change can overlap the next changes. Up to eight run at once, and none starts with less than 1.5 GB of free memory.
 
 ## Settings
 
