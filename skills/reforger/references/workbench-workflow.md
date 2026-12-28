@@ -92,9 +92,24 @@ Play uses a saved, clean world and existing settings. After compilation passes, 
 
 Use the base game's `{96A8AF57260A7392}worlds/MP/MpTest/MpTest.ent` unless the test needs something it lacks. It is small and has a game mode, factions, loadouts and spawn points. Measured on 2026-12-28, one reload, Play and stop took 7 seconds there and 24 on Everon, with 1.4 GB instead of 2.3 GB of editor memory.
 
-- To place your own entities, make a small world in the test addon whose `.ent` holds only `SubScene { Parent "{96A8AF57260A7392}worlds/MP/MpTest/MpTest.ent" }`, and put the entities in `<World>_Layers/default.layer`. Do not start from an empty world: without the managers above, game components log errors of their own.
-- `MpTest_Basic` and `MpTest_Empty` have no game mode, so players cannot join properly.
+- To place your own entities, make a small world in the test addon whose `.ent` holds only `SubScene { Parent "{96A8AF57260A7392}worlds/MP/MpTest/MpTest.ent" }`, and put the entities in `<World>_Layers/default.layer`.
+- When the test needs its own game mode, use `MpTest_Empty` as described below. `MpTest` already has a game mode, and a world should have only one. `MpTest_Basic` has none either.
 - `MpTest` has no AI world and no large terrain. Use Everon, Arland or the mission's own world for AI navigation, long distances, terrain or radio range, map and location data, streaming, performance, or when that world is what is being tested. Say which reason applies, and return to `MpTest` afterwards.
+
+**Your own game mode.** Use `SubScene { Parent "{049B18BF1CE2A44C}worlds/MP/MpTest/MpTest_Empty.ent" }` and put these in the layer:
+
+| Entity | Base game prefab |
+| --- | --- |
+| Game mode | Your own prefab, see below |
+| Factions | `{589540B35EBA8CDC}Prefabs/MP/Managers/Factions/FactionManager_USxUSSR.et` |
+| Loadouts | `{97EF4C1A41F63DDB}Prefabs/MP/Managers/Loadouts/LoadoutManager_USxUSSR.et` |
+| Time and weather | `{A3BAF78F6F03315B}Prefabs/World/Game/TimeAndWeatherManager.et` |
+| Spawn point, one for each faction in use | `{5A2220DD0C16958B}Prefabs/MP/Spawning/SpawnPoint_US.et`, placed on the ground |
+
+- Make the game mode a prefab in the addon that starts with your class, `MyGameMode : "{1B76F75A3175E85C}Prefabs/MP/Modes/Plain/GameMode_Plain.et" {`, and place that prefab. Naming your class only on the placed entity has no effect: the world loads the prefab's class, without an error.
+- `GameMode_Plain` spawns players by itself. With only a game mode and no managers, every join repeats script errors and nobody spawns.
+- Check in the log that the game mode entity has your class and that a player controls a character. This setup was tested on 2026-12-28 with a dedicated server and one client.
+- Add other managers only when the feature needs them. The base game lists the usual ones per mode in `Configs/Workbench/GameModeSetup`.
 
 ### Work while a test runs
 
