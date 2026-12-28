@@ -37,7 +37,7 @@ Several chats work at the same time. All of them share one MCP server, and each 
 
 **Open yours**
 
-1. `workbench_open_project(projectPath, instance="<addon>-<topic>")`, for example `gc-lobby-debrief`. The name shows other chats whose it is. If the name is taken and this chat did not open it, choose another. Reuse your own closed name to get its settings back.
+1. `workbench_open_project(projectPath, instance="<addon>-<topic>")`, for example `my-addon-hud`. The name shows other chats whose it is. If the name is taken and this chat did not open it, choose another. Reuse your own closed name to get its settings back.
 2. Keep the returned `processId`, and pass it to every Workbench and `log_read` call.
 3. `workbench_runtime_setup(action="wait", processId)` once. It returns when the editor is ready, its scripts fail to compile (with the errors) or a dialog needs an answer.
 4. Check with `workbench_project_context(processId)` that your addon is loaded and `missingDependencies` is absent.
@@ -197,4 +197,4 @@ Operations wait on the server and normally return their final result in the firs
 
 Never replay a mutation to poll, recover diagnostics or bypass an uncertain outcome. Inspect state/logs first and stop dependent work if the outcome remains unknown. Expired history does not authorize replay.
 
-Gray authorizes task-required Workbench actions and prompts, including script authorization and access prompts. This is limited to Workbench, not external services. Script permissions are accepted automatically; accept a dialog that predates this with Yes to All once, and interpret every other dialog by its actual purpose.
+The user authorizes task-required Workbench actions and prompts, including script authorization and access prompts. This is limited to Workbench, not external services. Script permissions are accepted automatically; accept a dialog that predates this with Yes to All once, and interpret every other dialog by its actual purpose.
