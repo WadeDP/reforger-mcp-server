@@ -73,6 +73,10 @@ launching extra processes. Each client can work in
 [its own Workbench](docs/workbench.md#several-editors-at-once) at the same time. Stdio remains available for one owning client; it is
 never used as a fallback. Both transports expose the same tools and services.
 
+### New projects
+
+Nothing is set up per project. `workbench_open_project`, `test_server` and the other tools take the path of any `.gproj`, in any folder; addons in the folder beside it are found as dependencies. List the folders of your other addons once in `workbench.addonDirectories`. The adapter for live component calls goes into the editor's own profile, never into the addon. Background windows, a free mouse and answered error dialogs apply to every diagnostic client, server and editor on the PC while the server runs.
+
 ## Tools
 
 Start with `workbench_status`, then use `pak_search_text` for API declarations, call sites, prefab components and layout properties, `pak_search` for resources, and `pak_read` for bounded context. Follow base classes, implementations, and prefab references before drawing conclusions. See the [source research workflow](skills/reforger/references/workflows.md).

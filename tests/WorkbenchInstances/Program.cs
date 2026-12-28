@@ -116,6 +116,15 @@ try
     Check(await TestReports.WaitCommand(configuration, [999_991, 999_992], printed) == 0 && printed.ToString().Trim().Split('\n').Length == 2, "wait command prints one line per test and succeeds when all pass");
     TestReports.Write(configuration, TestReports.Create(999_993, "MYTEST", "FAIL", "exited", 1, [], []), null);
     Check(await TestReports.WaitCommand(configuration, [999_993], TextWriter.Null) == 2, "wait command reports a failed test in its exit code");
+    using (var ending = Process.Start(new ProcessStartInfo("ping", "-n 5 127.0.0.1") { CreateNoWindow = true, RedirectStandardOutput = true })!)
+    {
+        TestReports.Clear(configuration, ending.Id);
+        var waiting = new TestServer(configuration, null!).Wait([ending.Id], TimeSpan.FromSeconds(20), default);
+        await ending.WaitForExitAsync();
+        await Task.Delay(700);
+        TestReports.Write(configuration, TestReports.Create(ending.Id, "MYTEST", "PASS", "exited", 4, [], []), null);
+        Check((string?)((System.Text.Json.Nodes.JsonObject)await waiting)["state"] == "finished", "waiting includes the moment between the end of a server and its report");
+    }
     Check(GameIsolation.Quiet("", false) == "-nothrow" && GameIsolation.Quiet("-x 1", false) == "-x 1 -nothrow" && GameIsolation.Quiet("-NoThrow -x", false) == "-NoThrow -x" && GameIsolation.Quiet("-noFocus", true) == "-noFocus -nothrow -window -forceupdate", "error dialogs and focus switched off once, other parameters kept");
 
     // Names and ports.

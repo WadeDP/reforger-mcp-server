@@ -153,15 +153,17 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
     {
         if (processIds.Length is 0 or > 20) throw new ArgumentException("processIds: 1-20 test servers.");
         var watch = Stopwatch.StartNew();
+        var ended = Stopwatch.StartNew(); // The report is written shortly after its server has ended.
         while (true)
         {
             var before = processIds.Where(TestReports.Alive).ToArray();
+            if (before.Length > 0) ended.Restart();
             // A result that was already announced does not end the wait for the others.
             var unreadOnly = before.Length > 0 && watch.Elapsed < timeout;
             var finished = new JsonArray([.. processIds.Select(id => (JsonNode?)TestReports.Read(configuration, id, unreadOnly)).Where(r => r is not null)]);
             var known = finished.Select(r => r!["processId"]!.GetValue<int>()).ToHashSet();
             var pending = before.Where(id => !known.Contains(id)).ToArray();
-            if (finished.Count > 0 || pending.Length == 0 && watch.Elapsed > TimeSpan.FromSeconds(3) || watch.Elapsed >= timeout)
+            if (finished.Count > 0 || pending.Length == 0 && ended.Elapsed > TimeSpan.FromSeconds(3) || watch.Elapsed >= timeout)
             {
                 var result = new JsonObject { ["state"] = finished.Count > 0 ? "finished" : pending.Length > 0 ? "running" : "no_report" };
                 if (finished.Count > 0) result["finishedTests"] = finished;
