@@ -18,6 +18,8 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
     private const string Online = "Entered online game state";
     private static readonly TimeSpan StartWait = TimeSpan.FromSeconds(45); // Below the usual 60-second client limit.
     private readonly SemaphoreSlim gate = new(1);
+    // Without the MCP server nothing would read the result or end the game, so its servers end with it.
+    private readonly Microsoft.Win32.SafeHandles.SafeFileHandle family = ProcessFamily.Create();
     private readonly Dictionary<int, (Process Process, int Port)> running = [];
 
     internal static string Executable(WorkbenchConfiguration config)
@@ -64,6 +66,8 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
             profile = Path.Combine(configuration.DataDirectory, "test-servers", port.ToString());
             Directory.CreateDirectory(profile);
             process = Process.Start(StartInfo(config, projectPath, world, parameters, port, profile)) ?? throw new InvalidOperationException("The server did not start.");
+            try { ProcessFamily.Assign(family, process); }
+            catch (System.ComponentModel.Win32Exception) { Kill(process); throw; }
             // The same lines are in console.log; an unread pipe would block the server.
             process.OutputDataReceived += (_, _) => { }; process.ErrorDataReceived += (_, _) => { };
             process.BeginOutputReadLine(); process.BeginErrorReadLine();
@@ -183,7 +187,6 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
         catch (ArgumentException) { return new { state = "already_stopped", processId }; }
         using (process)
         {
-            // The marker also identifies servers started before this MCP server was restarted.
             if (!GameProcesses.Rows(instances).Any(r => r.ProcessId == processId && r.Role == "server" && r.Instance == Marker))
                 throw new ArgumentException("Not a test server started by test_server.");
             Kill(process);

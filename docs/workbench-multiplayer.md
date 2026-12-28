@@ -36,7 +36,7 @@ Diagnostic builds stop behind a modal dialog on each script error (`Virtual mach
 
 ## Test server
 
-`test_server(action="start", projectPath, world?, parameters?, maxMinutes?)` starts `ArmaReforgerServerDiag.exe` without a window, editor or dialog, on the first free UDP port from 2301, with its own profile in `<dataDirectory>/test-servers/<port>`. It returns `running` when the server is online, or `compile_failed` with the errors, and ends the server after `maxMinutes` (15). `workbench.serverExecutable` is only needed when the server is not installed beside the tools. A server survives a restart of the MCP server, but then has no time limit or report; `action="stop"` still recognizes it.
+`test_server(action="start", projectPath, world?, parameters?, maxMinutes?)` starts `ArmaReforgerServerDiag.exe` without a window, editor or dialog, on the first free UDP port from 2301, with its own profile in `<dataDirectory>/test-servers/<port>`. It returns `running` when the server is online, or `compile_failed` with the errors, and ends the server after `maxMinutes` (15). `workbench.serverExecutable` is only needed when the server is not installed beside the tools. Test servers end when the MCP server does; a waiting `--wait-test` then reports `no_result`.
 
 ### Results without polling
 
