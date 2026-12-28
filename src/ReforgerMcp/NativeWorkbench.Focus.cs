@@ -243,7 +243,7 @@ internal static partial class NativeWorkbench
     }
 
     // An editor that a chat opened for itself; the user's own editor keeps the mouse while it is in front.
-    private static bool IsNamedInstance(Process process) =>
+    internal static bool IsNamedInstance(Process process) =>
         MultiplayerProcess.Option(MultiplayerProcess.Arguments(process.Handle).Item1, "profile")?.Contains(WorkbenchInstances.Folder, StringComparison.OrdinalIgnoreCase) == true;
 
     // Lower case: these are the names in the tool's answer.

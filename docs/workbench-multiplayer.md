@@ -34,6 +34,8 @@ Other editors are not changed. Their start result has a `warning` when the port 
 
 Diagnostic builds stop behind a modal dialog on each script error (`Virtual machine exception`, `We have Error() Check stated Line!`). A stopped server drops its clients. Every start through these tools therefore adds `-nothrow` to the live server and client parameters, and named or tool-launched Workbenches get it too: the error is still written to `console.log`. `GameWindows.cs` answers Ignore for servers and clients started any other way. It is woken by a window event and took 0.14 seconds in the live test.
 
+A missing addon opened a topmost "Missing Addon" dialog even with `-nothrow`, because the engine checks its addons before it reads that option. `EarlyNoThrow.cs` sets the switch behind the option in memory as soon as such a server or client exists. It finds the switch in the program file, so it does not depend on the game version. The dialog came 50 ms after a server start; in 8 live starts on 2026-12-28 none appeared, and the log had the error each time. Tools report `Addon '...' not found` in `scriptErrors`. For a launch without `-nothrow`, the dialog is closed about 0.1 s after it opens.
+
 ## Focus and mouse
 
 Clients also get `-window -nofocus -forceupdate`, the options of the base game's own automated tests. `GameWindows.cs` prepares a `-nofocus` client while it is still loading, so its window opens behind the others from the start.

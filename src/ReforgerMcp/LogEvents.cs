@@ -7,7 +7,8 @@ namespace ReforgerMcp;
 
 internal sealed record LogEvent(int Line, string Category, string Severity, string Text)
 {
-    internal bool ScriptError => Severity == "error" && Category == "SCRIPT";
+    // A missing addon counts too: the game goes on without it, so nothing that depends on it works.
+    internal bool ScriptError => Severity == "error" && (Category == "SCRIPT" || Category == "ENGINE" && Text.Contains("ddon '", StringComparison.Ordinal) && Text.EndsWith("' not found", StringComparison.Ordinal));
 
     // One entry per distinct script error: the message, reason and stack on one line, with its first line number and count.
     // An exception that repeats every frame would otherwise fill the answer with copies of itself.

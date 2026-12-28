@@ -163,6 +163,21 @@ try
     try { await Wait("x", 99); Check(false, "startLine past the end rejected"); } catch (ArgumentException) { Check(true, "startLine past the end rejected"); }
     var crash = Enumerable.Range(0, 3).SelectMany(i => new LogEvent[] { new(10 + i * 4, "SCRIPT", "error", "12:00:0" + i + ".000 SCRIPT (E): Virtual Machine Exception"),
         new(11 + i * 4, "SCRIPT", "error", ""), new(12 + i * 4, "SCRIPT", "error", "Reason: NULL"), new(13 + i * 4, "SCRIPT", "error", "Function: 'F'") });
+    Check(new LogEvent(1, "ENGINE", "error", "09:00:00.000 ENGINE    (E): Addon 'Sample' not found").ScriptError && !new LogEvent(1, "ENGINE", "error", "09:00:00.000 ENGINE    (E): File not found").ScriptError, "missing addon is reported with the script errors");
+    // A small program: one code section with lea rdx,"nothrow" and the switch, and one data section with the text.
+    var program = new byte[0x600];
+    void Put(int at, params byte[] bytes) => bytes.CopyTo(program, at);
+    void Number(int at, int value) => BitConverter.GetBytes(value).CopyTo(program, at);
+    Number(0x3c, 0x40); Put(0x46, 2, 0); Put(0x54, 0, 0);
+    foreach (var (at, rva, size, raw) in new[] { (0x58, 0x1000, 0x200, 0x200), (0x80, 0x2000, 0x200, 0x400) }) { Number(at + 12, rva); Number(at + 16, size); Number(at + 20, raw); }
+    Put(0x400 + 0x10, [0, .. "nothrow"u8, 0]);
+    Put(0x210, 0x48, 0x8d, 0x15); Number(0x213, 0x2011 - 0x1017);
+    Put(0x221, 0xc6, 0x05, 0, 0, 0, 0, 1); Number(0x223, 0x3456 - 0x1028);
+    Check(EarlyNoThrow.Find(program) == 0x3456, "place of the no-dialog switch found from the program itself");
+    Put(0x260, 0x48, 0x8d, 0x15); Number(0x263, 0x2011 - 0x1067); Put(0x271, 0xc6, 0x05, 0, 0, 0, 0, 1);
+    Check(EarlyNoThrow.Find(program) is null, "an unclear program is left alone");
+    Check(EarlyNoThrow.Applies("ArmaReforgerServerDiag", ["-nothrow"]) && EarlyNoThrow.Applies("ArmaReforgerSteamDiag", ["-NoThrow"]) && !EarlyNoThrow.Applies("ArmaReforgerServerDiag", ["-x"]) &&
+        !EarlyNoThrow.Applies("ArmaReforgerSteam", ["-nothrow"]) && !EarlyNoThrow.Applies("ArmaReforgerWorkbenchSteamDiag", ["-nothrow"]), "only diagnostic servers and clients with -nothrow are changed");
     Check(LogEvent.ScriptErrors(crash) is { Count: 1 } once && once[0]!.ToString() == "10 (x3): Virtual Machine Exception | Reason: NULL | Function: 'F'", "repeated crash reported once with its count");
     LogEvent[] build = [new(1, "SCRIPT", "", "x SCRIPT : Compiling Game scripts"), new(2, "SCRIPT", "error", "Bad type"), new(3, "SCRIPT", "error", "Can't compile \"Game\" script module!"), new(4, "PROFILING", "", "Compiling Game scripts took: 9 ms")];
     Check(ConsoleLogs.FailedCompilation(build) is ["2: Bad type", _] && ConsoleLogs.FailedCompilation([.. build, new(5, "SCRIPT", "", "Compiling Game scripts")]) is null && ConsoleLogs.FailedCompilation(build[..2]) is null, "failed compilation reported until the next one starts");

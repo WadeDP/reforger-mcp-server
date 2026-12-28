@@ -6,24 +6,25 @@ using Microsoft.Extensions.Logging;
 
 namespace ReforgerMcp;
 
-// Keeps test games away from the person at the PC. Woken by window events. A client is prepared before it has a window,
-// so new process IDs are listed 20 times a second, which takes 0.04 ms each.
+// Keeps test games away from the person at the PC. Woken by window events. A game is prepared before it has a window,
+// so new process IDs are listed about 60 times a second, which takes 0.04 ms each.
 // Error dialogs: a diagnostic build stops behind a modal dialog on every script error, so clients time out and a test
-// never ends. Launches from these tools pass -nothrow. This answers Ignore for any other launch. The engine has
+// never ends. Launches from these tools pass -nothrow, which EarlyNoThrow makes work from the start. This closes the
+// dialogs of any other launch, with Ignore where it is offered. The engine has
 // already written the error to console.log when the dialog opens.
 // Mouse: a client confines the cursor to its window while it believes it is active, which can be wrong. GameMouse takes
 // that ability away while the client starts and lets its window open behind the others, where no click lands on it.
-internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundService
+internal sealed class GameWindows(Configuration configuration, ILogger<GameWindows> logger) : BackgroundService
 {
     internal const string NoThrow = "-nothrow";
     // What the base game's own automated tests pass; without -forceupdate an inactive client stands still.
     internal const string Background = "-window -nofocus -forceupdate";
     private const string ClientClass = "Arma Reforger";
     private const uint ObjectCreated = 0x8000, ObjectShown = 0x8002, OutOfContext = 0, SkipOwnProcess = 2, Quit = 0x12, Click = 0xF5, KeepSizePlaceAndFocus = 0x13;
-    private const uint ProcessCheckMilliseconds = 50;
+    private const uint ProcessCheckMilliseconds = 15;
     private const int ClipInset = 10; // The engine confines the cursor to its client area less this margin.
     private const nint Bottom = 1;
-    private static readonly string[] Titles = ["Virtual machine exception", "We have Error() Check stated Line!"];
+    private static readonly string[] Titles = ["Virtual machine exception", "We have Error() Check stated Line!"], StartTitles = ["Missing Addon", "Engine error"];
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -38,8 +39,21 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
         return ended.Task;
     }
 
+    // A server can show its first dialog 50 ms after it started, too soon to read the program then.
+    private void Locate()
+    {
+        try
+        {
+            string[] programs = [.. configuration.CaptureExecutables.Values, .. configuration.Workbench is { } workbench ? [TestServer.Executable(workbench)] : Array.Empty<string>()];
+            foreach (var program in programs.Where(p => EarlyNoThrow.IsGame(Path.GetFileNameWithoutExtension(p)) && File.Exists(p)))
+                if (EarlyNoThrow.Locate(program) is null) logger.LogWarning("{Program} can still open a dialog when it starts: its -nothrow switch was not found.", Path.GetFileName(program));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException) { logger.LogWarning("Games can still open a dialog when they start: {Reason}", ex.Message); }
+    }
+
     private void Listen(CancellationToken ct)
     {
+        Locate();
         WinEvent handler = (_, type, window, objectId, _, _, _) =>
         {
             if (objectId != 0) return;
@@ -53,13 +67,14 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
         EnumWindows((window, unused) => { if (IsWindowVisible(window)) { if (IsErrorDialog(window)) _ = Answer(window, ct); else { FreeMouse(window); MoveBack(window); } } return true; }, 0);
         var known = ProcessIds();
         var starting = new Dictionary<int, int>();
+        var quiet = new HashSet<int>();
         TimerCallback prepare = (_, _, _, _) =>
         {
             var current = ProcessIds();
-            foreach (var id in current) if (!known.Contains(id) && IsClient(id)) starting[id] = 0;
+            foreach (var id in current) if (!known.Contains(id) && IsGame(id)) starting[id] = 0;
             known = current;
             foreach (var (id, attempts) in starting.ToArray())
-                if (!current.Contains(id) || attempts > 100 || Prepare(id)) starting.Remove(id);
+                if (!current.Contains(id) || attempts > 300 || Prepare(id, quiet)) { starting.Remove(id); quiet.Remove(id); }
                 else starting[id] = attempts + 1;
         };
         var timer = SetTimer(0, 0, ProcessCheckMilliseconds, prepare);
@@ -78,20 +93,23 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
         return EnumProcesses(ids, ids.Length * sizeof(int), out var bytes) ? [.. ids.AsSpan(0, bytes / sizeof(int))] : [];
     }
 
-    private static bool IsClient(int id)
+    private static bool IsGame(int id)
     {
-        try { using var process = Process.GetProcessById(id); return process.ProcessName.Equals(GameMouse.Executable, StringComparison.OrdinalIgnoreCase); }
+        try { using var process = Process.GetProcessById(id); return EarlyNoThrow.IsGame(process.ProcessName); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
     }
 
     // False while Windows is still loading the client; then it is tried again.
-    private static bool Prepare(int id)
+    private static bool Prepare(int id, HashSet<int> quiet)
     {
         try
         {
             using var process = Process.GetProcessById(id);
             var arguments = MultiplayerProcess.Arguments(process.Handle).Item1;
-            return arguments.Length > 0 && (!GameMouse.Applies(process.ProcessName, arguments) || GameMouse.Release(process) is not null);
+            if (arguments.Length == 0) return false;
+            // First and on its own: it works before Windows has loaded the program's libraries.
+            if (!quiet.Contains(id) && (!EarlyNoThrow.Applies(process.ProcessName, arguments) || EarlyNoThrow.Set(process))) quiet.Add(id);
+            return quiet.Contains(id) && (!GameMouse.Applies(process.ProcessName, arguments) || GameMouse.Release(process) is not null);
         }
         catch (ArgumentException) { return true; }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; } // Reported when its window opens.
@@ -126,9 +144,12 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
 
     private static bool IsErrorDialog(nint window)
     {
-        if (Text(window, GetClassName) != "#32770" || !Titles.Contains(Text(window, CaptureNative.GetWindowText), StringComparer.OrdinalIgnoreCase)) return false;
+        if (Text(window, GetClassName) != "#32770") return false;
+        var title = Text(window, CaptureNative.GetWindowText);
+        var start = StartTitles.Contains(title, StringComparer.OrdinalIgnoreCase);
+        if (!start && !Titles.Contains(title, StringComparer.OrdinalIgnoreCase)) return false;
         CaptureNative.GetWindowThreadProcessId(window, out var id);
-        try { using var process = Process.GetProcessById((int)id); return process.ProcessName.StartsWith("ArmaReforger", StringComparison.OrdinalIgnoreCase); }
+        try { using var process = Process.GetProcessById((int)id); return EarlyNoThrow.IsGame(process.ProcessName) || process.ProcessName.Equals("ArmaReforgerWorkbenchSteamDiag", StringComparison.OrdinalIgnoreCase) && (!start || NativeWorkbench.IsNamedInstance(process)); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
@@ -152,23 +173,25 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
     {
         try
         {
+            ShowWindowAsync(window, 0); // Out of sight at once.
             // The dialog can be shown before its message loop accepts input.
             for (var attempt = 0; attempt < 20; attempt++)
             {
-                await Task.Delay(100, ct);
                 if (!IsErrorDialog(window)) return;
-                var button = IgnoreButton(window);
+                var button = CloseButton(window);
                 if (button != 0) PostMessage(button, Click, 0, 0);
+                await Task.Delay(100, ct);
             }
-            logger.LogWarning("A game error dialog did not close after choosing Ignore.");
+            logger.LogWarning("A game error dialog did not close.");
         }
         catch (OperationCanceledException) { }
     }
 
-    private static nint IgnoreButton(nint window)
+    private static nint CloseButton(nint window)
     {
-        for (nint child = 0; (child = FindWindowEx(window, child, "Button", null)) != 0;)
-            if (Text(child, CaptureNative.GetWindowText).Replace("&", "") == "Ignore") return child;
+        foreach (var name in (string[])["Ignore", "OK"])
+            for (nint child = 0; (child = FindWindowEx(window, child, "Button", null)) != 0;)
+                if (Text(child, CaptureNative.GetWindowText).Replace("&", "") == name) return child;
         return 0;
     }
 
@@ -190,6 +213,7 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, nint value);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern bool ClipCursor(nint area);
     [DllImport("user32.dll")] private static extern bool GetClipCursor(out Rectangle area);

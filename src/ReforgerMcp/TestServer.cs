@@ -66,6 +66,7 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
             profile = Path.Combine(configuration.DataDirectory, "test-servers", port.ToString());
             Directory.CreateDirectory(profile);
             process = Process.Start(StartInfo(config, projectPath, world, parameters, port, profile)) ?? throw new InvalidOperationException("The server did not start.");
+            try { EarlyNoThrow.Set(process); } catch (System.ComponentModel.Win32Exception) { /* GameWindows tries again. */ }
             try { ProcessFamily.Assign(family, process); }
             catch (System.ComponentModel.Win32Exception) { Kill(process); throw; }
             // The same lines are in console.log; an unread pipe would block the server.
