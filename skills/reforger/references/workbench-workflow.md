@@ -142,7 +142,7 @@ A pass applies to the version the server started with. If you changed the tested
 The user works or plays on the same PC. A test must not open a dialog, come to the front or hold the mouse.
 
 - Prefer `test_server`, which has no window. Start a client only when the test needs a player or a picture, and close it when the test ends.
-- `workbench_multiplayer` starts clients as inactive windows behind the others. If you must start a client yourself, always pass `-window -nofocus -forceupdate -nothrow`; a server needs `-nothrow`. Without `-forceupdate` an inactive client stands still.
+- `workbench_open_project(instance=...)` opens Workbench behind the user's windows, without its splash screen. `workbench_multiplayer` starts servers without a console window and clients as inactive windows behind the others. If you must start a client yourself, always pass `-window -nofocus -forceupdate -nothrow`; a server needs `-nothrow` and a hidden console (PowerShell: `Start-Process -WindowStyle Hidden`). Never pass `-nothrow` to Workbench: it then starts no servers or clients. Without `-forceupdate` an inactive client stands still.
 - Never bring a client or Workbench to the front, click in it or send it keys. `capture_screenshot` works on covered windows, and runtime calls need no focus.
 - Script errors go to the log and the game continues. The MCP server answers any remaining error dialog with Ignore. So no dialog does not mean no error: always read `scriptErrors` or the log.
 - Background clients and named Workbenches cannot hold the mouse, not even when the user clicks into them. To play by hand, the user needs a client without `-nofocus`. If a mouse is still locked, check that the MCP server is running and up to date.

@@ -76,14 +76,14 @@ try
     };
     var sample = new ManagedInstance("a", 1, default, 5800, "C:/a.gproj", [], "C:/i", default);
     Check(Workbench.StartInfo(configuration.Workbench, "C:/a.gproj", ["X"]).ArgumentList.SequenceEqual(
-        ["-gproj", "C:/a.gproj", "-scriptAuthorizeAll", "-addons", "X", "-addonsDir", addons, "-nothrow"]), "shared launch arguments");
+        ["-gproj", "C:/a.gproj", "-scriptAuthorizeAll", "-addons", "X", "-addonsDir", addons]), "shared launch arguments");
     var search = new WorkbenchConfiguration { Executable = "C:/w.exe", AddonDirectories = ["C:/mods", "D:/game/addons"] };
     Check(Workbench.AddonSearch(search, "C:/copies/topic/MyAddon/addon.gproj").SequenceEqual(["C:/copies/topic", "C:/mods", "D:/game/addons"]) &&
         Workbench.AddonSearch(search, "c:/MODS/MyAddon/addon.gproj").Length == 2 && Workbench.AddonSearch(search, "C:/mods/group/MyAddon/addon.gproj").Length == 2 &&
         Workbench.AddonSearch(search, "C:/mods2/MyAddon/addon.gproj")[0] == "C:/mods2", "folder of a working copy is searched before the originals");
     var isolated = Workbench.StartInfo(configuration.Workbench, "C:/a.gproj", [], sample);
     Check(isolated.FileName == Environment.ProcessPath && isolated.ArgumentList.Skip(5).SequenceEqual(
-        ["-forcesettings", sample.SettingsFile, "-profile", "C:/i", "-nothrow"]), "instance launches the executable directly with private settings and profile");
+        ["-forcesettings", sample.SettingsFile, "-profile", "C:/i"]), "instance launches the executable directly with private settings and profile");
 
     // Test servers.
     var serverFolder = Directory.CreateDirectory(Path.Combine(root, "Arma Reforger Server")).FullName;
@@ -208,6 +208,10 @@ try
     Check(server.StartsWith("-scrDefine X ") && server.EndsWith($" -addr 127.0.0.1:{a.GamePort}") && server.Contains($"-profile \"{a.Directory.Replace('\\', '/')}/server\""), "server keeps own parameters and gets the instance port and profile last");
     Check(server.Contains(" -nothrow ") && GameIsolation.Apply(server.Replace(" -nothrow", ""), a, "server", "addr", a.GamePort) == server, "parameters from an earlier version are upgraded in place");
     Check(GameIsolation.Apply(server, a, "server", "addr", 2199) == server.Replace($":{a.GamePort}", ":2199"), "reapplying replaces only the managed part");
+    var folders = GameIsolation.Apply("-addonsDir \"C:/my addons,C:/new project\" -x", a, "server", "addr", a.GamePort, "C:/Program Files (x86)/game/addons,C:/new project");
+    Check(folders.Contains(" -addonsDir \"C:/Program Files (x86)/game/addons,C:/new project,C:/my addons\" -profile ") &&
+        GameIsolation.Apply(folders, a, "server", "addr", a.GamePort, "C:/Program Files (x86)/game/addons,C:/new project") == folders &&
+        GameIsolation.Apply("", a, "server", "addr", a.GamePort, "C:/a b") == GameIsolation.Apply("", a, "server", "addr", a.GamePort).Replace(" -profile", " -addonsDir \"C:/a b\" -profile"), "server and clients get the editor's addon folders in quotes, together with saved ones");
     var background = GameIsolation.Apply("-noSound", a, "client1", "client", 2101);
     Check(background.Contains(" -window -nofocus -forceupdate ") && !server.Contains("-nofocus") && GameIsolation.Apply(background, a, "client1", "client", 2101) == background &&
         GameIsolation.Apply(background.Replace(" -window -nofocus -forceupdate", ""), a, "client1", "client", 2101) == background, "clients open as inactive windows, added once");

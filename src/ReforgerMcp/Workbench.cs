@@ -135,8 +135,7 @@ public sealed class Workbench(Configuration configuration, WorkbenchInstances? m
             start.ArgumentList.Add("-profile");
             start.ArgumentList.Add(instance.Directory);
         }
-        // Script errors in Play go to the log instead of a dialog that stops the editor.
-        start.ArgumentList.Add(GameWindows.NoThrow);
+        // No -nothrow here: with it, Workbench refuses to start servers and clients. GameWindows answers its error dialogs.
         return start;
     }
 
@@ -160,7 +159,9 @@ public sealed class Workbench(Configuration configuration, WorkbenchInstances? m
             arguments = start.ArgumentList.ToArray();
             cancellationToken.ThrowIfCancellationRequested();
             // Once Start is called, never retry or cancel/kill the editor because a client disconnected.
-            return Process.Start(start) ?? throw new InvalidOperationException("Process.Start returned no process. Inspect workbench_status before retrying.");
+            var started = Process.Start(start) ?? throw new InvalidOperationException("Process.Start returned no process. Inspect workbench_status before retrying.");
+            _ = Task.Run(() => NativeWorkbench.PrepareLaunch(started.Id));
+            return started;
         });
         return new
         {

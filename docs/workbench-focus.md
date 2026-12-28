@@ -2,8 +2,8 @@
 
 Current compatibility: see the [validated 1.9 maintenance profile](workbench-maintenance-profile.md). The historical 1.8 provenance below remains relevant to that separate profile.
 
-The MCP automatically enables a process-local background policy after the configured
-Workbench has a main window. Native tool dispatch also checks installation before
+The MCP automatically enables a process-local background policy: for an editor it opens, while
+that editor is still loading and before its first window; for any other, once it has a main window. Native tool dispatch also checks installation before
 running an editor operation. No Windows-wide foreground or taskbar settings change.
 
 `workbench_policy(policy="focus", processId, action)` accepts `status`, `enable` and `disable`.
@@ -22,17 +22,28 @@ Clicking Workbench or selecting it through Windows remains possible. Once it is
 foreground, its normal activation, focus and positioning requests pass through.
 Dialogs remain visible to MCP inspection and can still block an operation.
 
-The same policy covers five imports of the Workbench executable: `ClipCursor` (`0x2be9418`), `SetCursorPos` (`0x2be9498`),
+The same policy covers these imports of the Workbench executable: `ClipCursor` (`0x2be9418`), `SetCursorPos` (`0x2be9498`),
 `SetForegroundWindow` (`0x2be9320`), `SetActiveWindow` (`0x2be9330`) and `BringWindowToTop` (`0x2be9348`). While another
 program is in front they do nothing, so starting Play cannot take the mouse. A named editor never confines the mouse, not
 even in front (`state: "always"`). Releasing the mouse always passes. `status` reports it as `cursor`. It is
 installed separately, so an editor that has only the Qt hooks of an earlier server version receives it too, and an
 unknown Workbench build leaves only this part `unavailable`.
 
+An editor that a chat opened (a named instance, or its profile in `workbench-instances`) also keeps its loading windows
+to itself. The `ShowWindow` wrapper does not show the splash screen or the progress windows of a script reload, and
+places every other new window behind the others while another program is in front. It recognizes them by title, caption
+and size: no caption and "Arma Reforger Workbench" before the main window, "Form", and a companion up to 170 pixels wide.
+Editors the user opened show everything as before.
+
+The sixth import is `CreateProcessA` (`0x2be05b0`): the dedicated server starts without a console window. See
+[Focus and mouse](workbench-multiplayer.md#focus-and-mouse).
+
+Never pass `-nothrow` to Workbench itself. With it, `Workbench.RunProcess` starts no servers or clients.
+
 ## Scope and limits
 
 This is the installed Qt Windows platform's import boundary, not a global ban on
-Windows activation. Initial startup before attachment, separate game processes,
+Windows activation. Startup of an editor the user opened, separate game processes,
 non-Qt native dialogs and OS-initiated activation are outside its coverage.
 Background show and restore requests use the current window size and position
 without activation. An already maximized editor stays maximized. Existing flashing is not

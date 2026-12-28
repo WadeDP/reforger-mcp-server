@@ -4,7 +4,8 @@ using System.Text;
 namespace ReforgerMcp;
 
 // Takes the mouse and the foreground away from a test client: its calls to confine or move the cursor and to activate
-// itself do nothing. This is set in its import table when its window is created, before it is shown or gets input.
+// itself do nothing, and its window is placed behind the others by the call that shows it. This is set in its import
+// table while it starts, about half a second before it has a window.
 // Input still reaches the client when the user clicks into it.
 // Only the diagnostic client that was started as a background test (-nofocus), which runs without BattlEye. The normal
 // game is never opened, read or changed.
@@ -18,8 +19,13 @@ internal static class GameMouse
     internal static bool Applies(string processName, string[] arguments) =>
         processName.Equals(Executable, StringComparison.OrdinalIgnoreCase) && arguments.Contains("-nofocus", StringComparer.OrdinalIgnoreCase);
 
-    // The number of calls redirected now; 0 when an earlier pass already did it.
-    internal static int Release(Process process)
+    // Same arguments, but hWndInsertAfter = HWND_BOTTOM and SWP_NOACTIVATE added, then on to the original.
+    internal static readonly byte[] Behind = [0xba, 1, 0, 0, 0, 0x83, 0x4c, 0x24, 0x38, 0x10, 0xff, 0x25, 0, 0, 0, 0];
+    private const string Show = "SetWindowPos";
+    private const int BehindOffset = 64;
+
+    // The number of calls redirected now; 0 when an earlier pass already did it, null while Windows still loads the client.
+    internal static int? Release(Process process)
     {
         var module = process.MainModule!;
         var hp = NativeWorkbench.N.OpenProcess(0x438, false, process.Id); // query, VM operation, read, write
@@ -32,17 +38,22 @@ internal static class GameMouse
                 return NativeWorkbench.N.ReadProcessMemory(hp, address, bytes, (nuint)size, out var got) && got == (nuint)size ? bytes : throw new System.ComponentModel.Win32Exception();
             }
             void Check(bool ok) { if (!ok) throw new System.ComponentModel.Win32Exception(); }
-            var slots = Slots(rva => Read(module.BaseAddress + rva, 8)).Where(s => Blocked.Contains(s.Name)).ToArray();
-            if (slots.Length != Blocked.Length) throw new InvalidOperationException("The client does not import the expected mouse functions.");
-            var open = slots.Where(s => !Read((nint)BitConverter.ToInt64(Read(module.BaseAddress + s.Rva, 8)), Stub.Length).SequenceEqual(Stub)).ToArray();
+            var slots = Slots(rva => Read(module.BaseAddress + rva, 8)).Where(s => s.Name == Show || Blocked.Contains(s.Name)).ToArray();
+            if (slots.Length != Blocked.Length + 1) throw new InvalidOperationException("The client does not import the expected mouse functions.");
+            var targets = slots.Select(s => (s.Name, s.Rva, Target: BitConverter.ToInt64(Read(module.BaseAddress + s.Rva, 8)))).ToArray();
+            // Before Windows has resolved the imports, a slot holds an offset into the file.
+            if (targets.Any(t => t.Target < uint.MaxValue)) return null;
+            var open = targets.Where(t => (t.Name == Show ? Behind : Stub) is var stub && !Read((nint)t.Target, stub.Length).SequenceEqual(stub)).ToArray();
             if (open.Length == 0) return 0;
             var code = NativeWorkbench.N.VirtualAllocEx(hp, 0, 4096, 0x3000, 4);
-            Check(code != 0 && NativeWorkbench.N.WriteProcessMemory(hp, code, Stub, (nuint)Stub.Length, out _) && NativeWorkbench.N.VirtualProtectEx(hp, code, 4096, 0x20, out _));
-            foreach (var (_, rva) in open)
+            var original = open.FirstOrDefault(t => t.Name == Show).Target;
+            byte[] stubs = [.. Stub, .. new byte[BehindOffset - Stub.Length], .. Behind, .. BitConverter.GetBytes(original)];
+            Check(code != 0 && NativeWorkbench.N.WriteProcessMemory(hp, code, stubs, (nuint)stubs.Length, out _) && NativeWorkbench.N.VirtualProtectEx(hp, code, 4096, 0x20, out _));
+            foreach (var (name, rva, _) in open)
             {
                 var slot = module.BaseAddress + rva;
                 Check(NativeWorkbench.N.VirtualProtectEx(hp, slot, 8, 4, out var old));
-                var written = NativeWorkbench.N.WriteProcessMemory(hp, slot, BitConverter.GetBytes((long)code), 8, out _);
+                var written = NativeWorkbench.N.WriteProcessMemory(hp, slot, BitConverter.GetBytes((long)code + (name == Show ? BehindOffset : 0)), 8, out _);
                 // Slots share pages and the game may still be starting: leave each page as it was.
                 Check(NativeWorkbench.N.VirtualProtectEx(hp, slot, 8, old, out _) && written);
             }

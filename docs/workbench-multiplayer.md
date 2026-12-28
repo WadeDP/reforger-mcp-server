@@ -36,11 +36,15 @@ Diagnostic builds stop behind a modal dialog on each script error (`Virtual mach
 
 ## Focus and mouse
 
-Clients also get `-window -nofocus -forceupdate`, the options of the base game's own automated tests. `GameWindows.cs` moves a `-nofocus` client behind the other windows when it opens.
+Clients also get `-window -nofocus -forceupdate`, the options of the base game's own automated tests. `GameWindows.cs` prepares a `-nofocus` client while it is still loading, so its window opens behind the others from the start.
 
-A client confines the cursor to its window on every frame while it believes it is active, which can be wrong: it also happens after an activation that Windows refused. So `GameMouse.cs` takes the ability away. When the window of a background client is created, before it is shown, its calls to `ClipCursor`, `SetCursorPos`, `SetForegroundWindow`, `SetActiveWindow` and `BringWindowToTop` are redirected to a stub in its import table. In the live test on 2026-12-28 the cursor was free in all samples (one every few milliseconds) from client start through three forced activations; without it the mouse stayed locked. The mouse also stays free when the user clicks into such a client. For playing in a client by hand, start one without `-nofocus`.
+A client confines the cursor to its window on every frame while it believes it is active, which can be wrong: it also happens after an activation that Windows refused. So `GameMouse.cs` takes the ability away. Before the window of a background client is shown, its calls to `ClipCursor`, `SetCursorPos`, `SetForegroundWindow`, `SetActiveWindow` and `BringWindowToTop` are redirected to a stub in its import table, and `SetWindowPos`, with which the engine shows the window, places it at the bottom without activation. In the live test on 2026-12-28 the cursor was free in all samples (one every few milliseconds) from client start through three forced activations; without it the mouse stayed locked. The mouse also stays free when the user clicks into such a client. For playing in a client by hand, start one without `-nofocus`.
 
 This applies only to `ArmaReforgerSteamDiag.exe` started with `-nofocus`. The BattlEye service was not running during these tests. The normal game (`ArmaReforgerSteam.exe`) and its launcher are never opened, read or changed, and are not listed by the status tools. Changing the memory of a protected game could lead to a ban, so keep it this way.
+
+`ArmaReforgerServerDiag.exe` is a console program, so Windows opened a console window for it in front. Workbench's own `CreateProcessA` call for that program now carries `CREATE_NO_WINDOW`. The server writes the same text to its `console.log`.
+
+The stock plugins pass the editor's addon folders without quotes. A path with a space, such as the default Steam folder, ends early and the game stops at a "Missing Addon" dialog. Launches from a named editor therefore pass the editor's folders again, in quotes and together with the saved ones.
 
 Workbench confines the cursor when Play starts, for about half a second even in the background. The [background policy](workbench-focus.md) blocks that, always in a named editor and otherwise while another program is in front.
 

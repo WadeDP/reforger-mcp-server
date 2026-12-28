@@ -15,10 +15,14 @@ internal static partial class NativeWorkbench
     ];
     // The embedded game confines the cursor to its viewport when Play starts, even while another program is in front.
     private static readonly (string Name, int Rva)[] CursorImports = [("ClipCursor", 0x2be9418), ("SetCursorPos", 0x2be9498),
-        ("SetForegroundWindow", 0x2be9320), ("SetActiveWindow", 0x2be9330), ("BringWindowToTop", 0x2be9348)];
+        ("SetForegroundWindow", 0x2be9320), ("SetActiveWindow", 0x2be9330), ("BringWindowToTop", 0x2be9348), ("CreateProcessA", ServerStart)];
+    private const int ServerStart = 0x2be05b0; // KERNEL32
+    // A dedicated server is a console program; started from the editor it would open a console window in front.
+    internal const int ServerKind = 13;
     internal const int CursorKind = 8; // The stubs that follow the eight focus stubs, in the order above.
     private const string CursorHash = "a81dd4ca52ebbca584d56fe4968c4a12f2f80f2ac7a0c0a176b68ea23294c9b6";
-    private const int FocusStride = 512, FocusAllocation = 8192;
+    private static readonly string[] WindowFunctions = ["IsWindowVisible", "InternalGetWindowText", "GetWindowLongW", "GetWindowRect", "SetWindowPos"];
+    private const int FocusStride = 512, FocusAllocation = 8192, ShowWindowIndex = 6, WindowStub = 6144, WindowStubSize = 1024;
     private static readonly byte[] FocusMagic = Encoding.ASCII.GetBytes("RSTFOC01");
 
     // Import slots are the discovery anchor across MCP restarts. Published code,
@@ -41,6 +45,24 @@ internal static partial class NativeWorkbench
             return new { focus.state, focus.processId, focus.suppressedCalls, cursor, focus.scope, focus.limits };
         }
         finally { mutex.ReleaseMutex(); }
+    }
+
+    // Installs the policy while an editor that was just launched is still loading, before its first window.
+    internal static async Task PrepareLaunch(int processId)
+    {
+        for (var attempt = 0; attempt < 400; attempt++)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(processId);
+                if (process.HasExited) return;
+                if (FocusPolicy(process, "ensure") is not null) return;
+            }
+            catch (ArgumentException) { return; }
+            // Not loaded far enough. If it never works, the first editor call reports why.
+            catch (Exception ex) when (ex is InvalidOperationException or WorkbenchBusyException or System.ComponentModel.Win32Exception) { }
+            await Task.Delay(25);
+        }
     }
 
     private static FocusState FocusPolicyCore(Process process, string action, string module, string hash, (string Name, int Rva)[] imports, int kind)
@@ -69,12 +91,19 @@ internal static partial class NativeWorkbench
                 var remote = process.Modules.Cast<ProcessModule>().Single(m => string.Equals(m.FileName, path.ToString(), StringComparison.OrdinalIgnoreCase));
                 return remote.BaseAddress + (local - holder);
             }
-            var originals = imports.Select(f => Export("user32.dll", f.Name)).ToArray();
+            var originals = imports.Select(f => Export(f.Rva == ServerStart ? "kernel32.dll" : "user32.dll", f.Name)).ToArray();
             var foreground = Export("user32.dll", "GetForegroundWindow");
             var windowPid = Export("user32.dll", "GetWindowThreadProcessId");
+            nint code = 0, data = 0;
+            // Window functions for the ShowWindow stub of an editor that a chat opened.
+            var window = WindowFunctions.Select(f => Export("user32.dll", f)).ToArray();
+            byte[] Current(int i) => FocusStub(i + kind, originals[i], data, foreground, windowPid, process.Id, i, window);
+            // What the version before the window handling installed; it stays valid until that editor closes.
+            byte[] Earlier(int i) => FocusStub(i + kind, originals[i], data, foreground, windowPid, process.Id, i);
+            // The longer ShowWindow stub has a place of its own, so the layout of the other stubs is unchanged.
+            int Offset(int i) => i + kind == ShowWindowIndex ? WindowStub : i * FocusStride;
             var slots = imports.Select(f => owner.BaseAddress + f.Rva).ToArray();
             var pointers = slots.Select(s => (nint)BitConverter.ToInt64(Read(s, 8))).ToArray();
-            nint code = 0, data = 0;
             for (var i = 0; i < slots.Length; i++)
             {
                 if (pointers[i] == originals[i]) continue;
@@ -103,15 +132,17 @@ internal static partial class NativeWorkbench
                 }
                 if (!header.AsSpan(8, 8).SequenceEqual(FocusMagic))
                     throw new InvalidOperationException("Focus import is owned by another hook or incompatible profile: " + imports[i].Name);
-                var candidateCode = pointers[i] - i * FocusStride;
+                var earlier = code != 0 && Offset(i) != i * FocusStride && pointers[i] == code + i * FocusStride;
+                var candidateCode = pointers[i] - (earlier ? i * FocusStride : Offset(i));
                 var candidateData = (nint)BitConverter.ToInt64(header, 24);
                 if (code != 0 && (code != candidateCode || data != candidateData))
                     throw new InvalidOperationException("Inconsistent background focus hook ownership.");
                 code = candidateCode; data = candidateData;
-                if (!Read(pointers[i], FocusStride).SequenceEqual(FocusStub(i + kind, originals[i], data, foreground, windowPid, process.Id, i)))
+                var expected = earlier ? Earlier(i) : Current(i);
+                if (!Read(pointers[i], expected.Length).SequenceEqual(expected))
                     throw new InvalidOperationException("Background focus hook code changed; no update performed.");
             }
-            if (code != 0 && pointers.Where((p, i) => p != code + i * FocusStride).Any())
+            if (code != 0 && pointers.Where((p, i) => p != code + i * FocusStride && p != code + Offset(i)).Any())
                 throw new InvalidOperationException("Background focus installation is partial; restart Workbench after preserving work. No editor operation dispatched.");
             if (code == 0 && action == "status")
                 return new("not_installed", process.Id);
@@ -125,10 +156,13 @@ internal static partial class NativeWorkbench
                 var bytes = new byte[FocusAllocation];
                 for (var i = 0; i < slots.Length; i++)
                 {
-                    FocusStub(i + kind, originals[i], data, foreground, windowPid, process.Id, i).CopyTo(bytes, i * FocusStride);
-                    BitConverter.GetBytes(i * FocusStride + 64).CopyTo(bytes, 4096 + i * 12);
-                    BitConverter.GetBytes((i + 1) * FocusStride).CopyTo(bytes, 4100 + i * 12);
-                    BitConverter.GetBytes(4224).CopyTo(bytes, 4104 + i * 12);
+                    var stub = Current(i);
+                    stub.CopyTo(bytes, Offset(i));
+                    // The function table is sorted by address.
+                    var entry = 4096 + Enumerable.Range(0, slots.Length).Count(n => Offset(n) < Offset(i)) * 12;
+                    BitConverter.GetBytes(Offset(i) + 64).CopyTo(bytes, entry);
+                    BitConverter.GetBytes(Offset(i) + stub.Length).CopyTo(bytes, entry + 4);
+                    BitConverter.GetBytes(4224).CopyTo(bytes, entry + 8);
                 }
                 // UNWIND_INFO: sub rsp,0xa8 (UWOP_ALLOC_LARGE, 168 / 8).
                 new byte[] { 1, 7, 2, 0, 7, 1, 21, 0 }.CopyTo(bytes, 4224);
@@ -143,7 +177,7 @@ internal static partial class NativeWorkbench
                 {
                     install.B(0x48, 0xb9); install.Q(slots[i]);
                     install.B(0x48, 0xb8); install.Q(originals[i]);
-                    install.B(0x48, 0xba); install.Q(code + i * FocusStride);
+                    install.B(0x48, 0xba); install.Q(code + Offset(i));
                     install.B(0xf0, 0x48, 0x0f, 0xb1, 0x11); // lock cmpxchg [rcx],rdx
                     install.J(0x85, "failed");
                 }
@@ -177,7 +211,7 @@ internal static partial class NativeWorkbench
                     }
                     finally { N.CloseHandle(thread); }
                     for (var i = 0; i < slots.Length; i++)
-                        if (BitConverter.ToInt64(Read(slots[i], 8)) != code + i * FocusStride)
+                        if (BitConverter.ToInt64(Read(slots[i], 8)) != code + Offset(i))
                             throw new InvalidOperationException("Focus hook publication could not be verified; policy remains disabled.");
                 }
                 finally
@@ -194,13 +228,13 @@ internal static partial class NativeWorkbench
             var control = Read(data, 80);
             if (control[9] != 1 || control[10] != 1) throw new InvalidOperationException("Background focus installation did not complete; policy remains disabled. Restart Workbench after preserving work.");
             if (control[8] > 1) throw new InvalidOperationException("Invalid background focus control state.");
-            if (kind == CursorKind && control[11] == 0 && IsNamedInstance(process)) Write(data + 11, [control[11] = 1]);
+            if (control[11] == 0 && IsNamedInstance(process)) Write(data + 11, [control[11] = 1]);
             if (action is "enable" or "disable")
             {
                 control[8] = action == "enable" ? (byte)1 : (byte)0;
                 Write(data + 8, [control[8]]);
             }
-            return new(control[8] == 0 ? "disabled" : control[11] == 1 ? "always" : "enabled", process.Id,
+            return new(control[8] == 0 ? "disabled" : kind == CursorKind && control[11] == 1 ? "always" : "enabled", process.Id,
                 imports.Select((f, i) => (object)new { api = f.Name, count = BitConverter.ToUInt64(control, 16 + i * 8) }).ToArray(),
                 "Qt Windows platform in this Workbench process until exit. Background activation/raising and explicit flashing are suppressed; foreground use passes through. Manual switching remains available. disable allows exceptions; enable restores suppression.",
                 "Before attachment, separate game clients, native non-Qt dialogs and OS-initiated activation are outside this policy. Background show requests retain the current window size and maximized state.");
@@ -215,7 +249,7 @@ internal static partial class NativeWorkbench
     // Lower case: these are the names in the tool's answer.
     private sealed record FocusState(string state, int processId, object[]? suppressedCalls = null, string? scope = null, string? limits = null);
 
-    internal static byte[] FocusStub(int index, nint original, nint data, nint foreground, nint windowPid, int pid, int? counter = null)
+    internal static byte[] FocusStub(int index, nint original, nint data, nint foreground, nint windowPid, int pid, int? counter = null, nint[]? window = null)
     {
         var e = new E();
         e.B(0x48, 0x81, 0xec, 0xa8, 0, 0, 0);
@@ -223,6 +257,52 @@ internal static partial class NativeWorkbench
             0x4c, 0x89, 0x44, 0x24, 0x30, 0x4c, 0x89, 0x4c, 0x24, 0x38);
         e.B(0x48, 0xb8); e.Q(data);
         e.B(0x80, 0x78, 8, 0); e.J(0x84, "pass");
+        void Window(int function) { e.B(0x48, 0xb8); e.Q(window![function]); e.B(0xff, 0xd0); }
+        void Handle() => e.B(0x48, 0x8b, 0x8c, 0x24, 0x80, 0, 0, 0); // mov rcx,[rsp+80h]
+        if (index == ShowWindowIndex && window is not null)
+        {
+            // An editor that a chat opened never shows its loading windows: the splash screen, and the progress
+            // form ("Form") with its small companion during a script reload. Titles are read without a message.
+            e.B(0x80, 0x78, 11, 0); e.J(0x84, "general");
+            foreach (var command in new byte[] { 0, 2, 6, 7, 11 }) { e.B(0x83, 0xfa, command); e.J(0x84, "general"); }
+            e.B(0x48, 0x89, 0x8c, 0x24, 0x80, 0, 0, 0);
+            Window(0); e.B(0x85, 0xc0); e.J(0x85, "general"); // IsWindowVisible
+            Handle(); e.B(0x48, 0x8d, 0x54, 0x24, 0x40, 0x41, 0xb8, 16, 0, 0, 0, 0x48, 0xc7, 0x44, 0x24, 0x40, 0, 0, 0, 0);
+            Window(1); // InternalGetWindowText(hwnd, rsp+40h, 16)
+            e.B(0x48, 0x8b, 0x44, 0x24, 0x40);
+            e.B(0x48, 0xb9); e.B(Encoding.Unicode.GetBytes("Form")); e.B(0x48, 0x39, 0xc8); e.J(0x85, "titled");
+            e.B(0x66, 0x83, 0x7c, 0x24, 0x48, 0); e.J(0x84, "hide");
+            e.Label("titled");
+            e.B(0x48, 0xb9); e.B(Encoding.Unicode.GetBytes("Arma")); e.B(0x48, 0x39, 0xc8); e.J(0x85, "main");
+            Handle(); e.B(0xba, 0xf0, 0xff, 0xff, 0xff); Window(2); // GetWindowLongW(hwnd, GWL_STYLE)
+            e.B(0x25, 0, 0, 0xc0, 0, 0x3d, 0, 0, 0xc0, 0); e.J(0x84, "caption");
+            // Without a caption: the splash screen, but only before the main window; later it can be a menu.
+            e.B(0x48, 0xb9); e.Q(data); e.B(0x80, 0x79, 12, 0); e.J(0x84, "hide"); e.J(0x84, "general", true);
+            e.Label("caption");
+            Handle(); e.B(0x48, 0x8d, 0x54, 0x24, 0x60); Window(3); // GetWindowRect(hwnd, rsp+60h)
+            e.B(0x8b, 0x44, 0x24, 0x68, 0x2b, 0x44, 0x24, 0x60, 0x3d, 170, 0, 0, 0); e.J(0x8e, "hide");
+            e.J(0x84, "general", true);
+            e.Label("hide");
+            e.B(0x48, 0xb8); e.Q(data + 16 + (counter ?? index) * 8); e.B(0xf0, 0x48, 0xff, 0x00);
+            e.B(0x31, 0xc0, 0x48, 0x81, 0xc4, 0xa8, 0, 0, 0, 0xc3);
+            e.Label("main");
+            e.B(0x48, 0xb9); e.Q(data); e.B(0xc6, 0x41, 12, 1);
+            e.Label("general");
+        }
+        if (index == ServerKind)
+        {
+            // Command line in rdx: look for "rSe" of ReforgerServer, one byte at a time so as not to read past its end.
+            e.B(0x49, 0x89, 0xd2, 0x4d, 0x85, 0xd2); e.J(0x84, "pass"); // mov r10,rdx / test r10,r10
+            e.B(0xeb, 3); // Skip the increment the first time.
+            e.Label("next"); e.B(0x49, 0xff, 0xc2);
+            e.B(0x41, 0x80, 0x3a, 0); e.J(0x84, "pass");
+            e.B(0x41, 0x80, 0x3a, (byte)'r'); e.J(0x85, "next");
+            e.B(0x41, 0x80, 0x7a, 1, (byte)'S'); e.J(0x85, "next");
+            e.B(0x41, 0x80, 0x7a, 2, (byte)'e'); e.J(0x85, "next");
+            e.B(0x48, 0xb8); e.Q(data + 16 + (counter ?? index) * 8); e.B(0xf0, 0x48, 0xff, 0x00);
+            // Original stack arg 6: creation flags. CREATE_NO_WINDOW; the server still writes its console.log.
+            e.B(0x81, 0x8c, 0x24, 0xd8, 0, 0, 0, 0, 0, 0, 8); e.J(0x84, "pass", true);
+        }
         if (index == CursorKind)
         {
             // A null rectangle releases the cursor, which is always allowed.
@@ -267,6 +347,19 @@ internal static partial class NativeWorkbench
                     0x48, 0x8b, 0x42, 32, 0x48, 0x89, 0x44, 0x24, 0x70,
                     0x8b, 0x42, 40, 0x89, 0x44, 0x24, 0x78, 0x8b, 0x52, 8);
             }
+            if (index == ShowWindowIndex && window is not null)
+            {
+                // A new window of such an editor opens behind the others instead of on top.
+                e.B(0x48, 0xb8); e.Q(data); e.B(0x80, 0x78, 11, 0); e.J(0x84, "placed"); e.B(0x85, 0xd2); e.J(0x84, "placed"); // hiding
+                e.B(0x48, 0x8b, 0x4c, 0x24, 0x20, 0x48, 0x89, 0x8c, 0x24, 0x80, 0, 0, 0, 0x89, 0x94, 0x24, 0x88, 0, 0, 0);
+                Window(0); e.B(0x85, 0xc0); e.J(0x85, "restore");
+                Handle(); e.B(0xba, 1, 0, 0, 0, 0x45, 0x31, 0xc0, 0x45, 0x31, 0xc9); // HWND_BOTTOM, 0, 0
+                e.B(0x31, 0xc0, 0x48, 0x89, 0x44, 0x24, 0x20, 0x48, 0x89, 0x44, 0x24, 0x28, 0x48, 0xc7, 0x44, 0x24, 0x30, 0x13, 2, 0, 0);
+                Window(4); // SetWindowPos without size, place, activation or moving the owner
+                e.Label("restore");
+                Handle(); e.B(0x48, 0x89, 0x4c, 0x24, 0x20, 0x8b, 0x94, 0x24, 0x88, 0, 0, 0, 0x89, 0x54, 0x24, 0x28);
+                e.Label("placed");
+            }
             foreach (var command in new byte[] { 1, 3, 5, 9, 10 }) { e.B(0x83, 0xfa, command); e.J(0x84, "show"); }
             foreach (var command in new byte[] { 2, 6, 11 }) { e.B(0x83, 0xfa, command); e.J(0x84, "minimize"); }
             e.J(0x84, "mapped", true);
@@ -287,7 +380,7 @@ internal static partial class NativeWorkbench
             0x4c, 0x8b, 0x44, 0x24, 0x30, 0x4c, 0x8b, 0x4c, 0x24, 0x38);
         e.B(0x48, 0x81, 0xc4, 0xa8, 0, 0, 0);
         e.B(0xff, 0x25); e.B(BitConverter.GetBytes(16 - (64 + e.Count + 4)));
-        var result = new byte[FocusStride];
+        var result = new byte[index == ShowWindowIndex && window is not null ? WindowStubSize : FocusStride];
         new byte[] { 0xe9, 59, 0, 0, 0 }.CopyTo(result, 0);
         FocusMagic.CopyTo(result, 8); BitConverter.GetBytes(original.ToInt64()).CopyTo(result, 16);
         BitConverter.GetBytes(data.ToInt64()).CopyTo(result, 24);

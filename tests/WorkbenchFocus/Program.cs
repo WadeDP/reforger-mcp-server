@@ -17,10 +17,11 @@ Seven seven = (a, b, c, d, e, f, g) => { calls++; observed = [a, b, c, d, e, f, 
 Two placement = (a, b) => { calls++; observed = [a, Marshal.ReadInt32(b, 8), Marshal.ReadInt32(b, 40)]; return 77; };
 var count = 0;
 void Check(bool condition, string name) { if (!condition) throw new Exception(name); count++; Console.WriteLine("PASS " + name); }
-T Stub<T>(int index, Delegate original) where T : Delegate
+T Stub<T>(int index, Delegate original, params Delegate[] window) where T : Delegate
 {
     var bytes = NativeWorkbench.FocusStub(index, Marshal.GetFunctionPointerForDelegate(original), data,
-        Marshal.GetFunctionPointerForDelegate(foreground), Marshal.GetFunctionPointerForDelegate(pid), 100);
+        Marshal.GetFunctionPointerForDelegate(foreground), Marshal.GetFunctionPointerForDelegate(pid), 100, null,
+        window.Length == 0 ? null : [.. window.Select(Marshal.GetFunctionPointerForDelegate)]);
     Marshal.Copy(bytes, 0, code, bytes.Length);
     if (!Win.FlushInstructionCache(Win.GetCurrentProcess(), code, (nuint)bytes.Length)) throw new Exception("Flush failed");
     calls = 0;
@@ -53,6 +54,57 @@ try
     foregroundPid = 100;
     Check(move(3, 5) == 77 && calls == 1, "foreground cursor move passed");
     foregroundPid = 999;
+    // CreateProcessA has ten arguments; the flags are the sixth.
+    var process = Stub<Seven>(NativeWorkbench.ServerKind, seven);
+    long Flags(string command)
+    {
+        var line = Marshal.StringToHGlobalAnsi(command);
+        try { process(0, line, 0, 0, 1, 4, 5); return observed[1] == line && observed[4] == 1 && observed[6] == 5 ? observed[5] : -1; }
+        finally { Marshal.FreeHGlobal(line); }
+    }
+    Check(Flags("\"C:/Arma Reforger Server/ArmaReforgerServerDiag.exe\" -server") == 0x8000004, "server starts without a console window");
+    Check(Flags("C:/Arma Reforger/ArmaReforgerSteamDiag.exe -client") == 4 && Flags("") == 4 && Flags("r") == 4 && Flags("rS") == 4, "other programs start unchanged");
+    process(0, 0, 0, 0, 1, 4, 5);
+    Check(observed[5] == 4, "missing command line passed");
+    // An editor that a chat opened: loading windows stay hidden, other new windows open behind the rest.
+    {
+        var visible = 0; var title = ""; var style = 0; var width = 0; long[] placed = [];
+        One isVisible = _ => visible;
+        Text text = (_, buffer, size) =>
+        {
+            var part = title[..Math.Min(title.Length, size - 1)];
+            Marshal.Copy((part + "\0").ToCharArray(), 0, buffer, part.Length + 1);
+            return part.Length;
+        };
+        Two windowStyle = (_, index) => (int)index == -16 ? style : 0;
+        Two rectangle = (_, r) => { Marshal.Copy(new[] { 100, 100, 100 + width, 300 }, 0, r, 4); return 1; };
+        Seven place = (a, b, c, d, e, f, g) => { placed = [a, b, c, d, e, f, g]; return 1; };
+        var window = Stub<Two>(6, two, isVisible, text, windowStyle, rectangle, place);
+        const int caption = 0x16cc0000, borderless = 0x16000000;
+        foregroundPid = 999;
+        bool Hidden(string name, int s, int w) { (title, style, width, placed, calls) = (name, s, w, [], 0); return window(456, 5) == 0 && calls == 0 && placed.Length == 0; }
+        bool Behind(string name, int s, int w) { (title, style, width, placed, calls) = (name, s, w, [], 0); return window(456, 5) == 77 && observed.SequenceEqual(new long[] { 456, 8 }) && placed.SequenceEqual(new long[] { 456, 1, 0, 0, 0, 0, 0x213 }); }
+        Marshal.WriteByte(data, 8, 1); Marshal.WriteByte(data, 11, 0); Marshal.WriteByte(data, 12, 0);
+        Check(window(456, 5) == 77 && observed.SequenceEqual(new long[] { 456, 8 }) && placed.Length == 0, "the user's own editor shows its windows as before");
+        Marshal.WriteByte(data, 11, 1);
+        Check(Hidden("Arma Reforger Workbench", borderless, 812), "splash screen hidden");
+        Check(Behind("Enfusion Workbench - Sample", caption, 2572), "main window opens behind the others");
+        Check(Behind("Arma Reforger Workbench", borderless, 254), "later window without a caption is no splash screen");
+        Check(Hidden("Form", caption, 735) && Hidden("Arma Reforger Workbench", caption, 136), "script reload progress hidden");
+        Check(Behind("Formation", caption, 735) && Behind("Arma Reforger Workbench", caption, 500) && Behind("", caption, 500), "other windows are shown");
+        foregroundPid = 100;
+        Check(Hidden("Form", caption, 735), "script reload progress hidden while the editor is in front");
+        (title, placed, calls) = ("Options", [], 0);
+        Check(window(456, 5) == 77 && observed.SequenceEqual(new long[] { 456, 5 }) && placed.Length == 0, "windows of an editor in front open normally");
+        foregroundPid = 999; visible = 1; (title, placed, calls) = ("Form", [], 0);
+        Check(window(456, 5) == 77 && placed.Length == 0, "visible window keeps its place");
+        visible = 0; (title, placed, calls) = ("Form", [], 0);
+        Check(window(456, 0) == 77 && observed.SequenceEqual(new long[] { 456, 0 }) && placed.Length == 0, "hiding passes");
+        Marshal.WriteByte(data, 8, 0);
+        Check(window(456, 5) == 77 && observed.SequenceEqual(new long[] { 456, 5 }) && placed.Length == 0, "disabled policy shows everything");
+        Marshal.WriteByte(data, 8, 1); Marshal.WriteByte(data, 11, 0); Marshal.WriteByte(data, 12, 0);
+        GC.KeepAlive(isVisible); GC.KeepAlive(text); GC.KeepAlive(windowStyle); GC.KeepAlive(rectangle); GC.KeepAlive(place);
+    }
     var show = Stub<Two>(6, two);
     foreach (var command in new[] { 1, 3, 5, 9, 10 })
         Check(show(456, command) == 77 && observed.SequenceEqual(new long[] { 456, 8 }), "preserve size without activation on show " + command);
@@ -110,6 +162,7 @@ using (var monitor = new WorkbenchFocusMonitor(config, new WorkbenchInstances(co
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate uint GetPid(nint hwnd, out uint pid);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint One(nint a);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint Two(nint a, nint b);
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate int Text(nint window, nint buffer, int size);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint Seven(nint a, nint b, int c, int d, int e, int f, uint g);
 static class Win
 {

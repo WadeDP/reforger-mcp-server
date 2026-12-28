@@ -139,7 +139,8 @@ public sealed partial class WorkbenchSession
                 return (joins ? instance.GamePort : null, null);
 
                 void Update(string name, string profile, string? option) =>
-                    Write(name, GameIsolation.Apply(Read(name).GetString() ?? "", instance, profile, option, instance.GamePort));
+                    Write(name, GameIsolation.Apply(Read(name).GetString() ?? "", instance, profile, option, instance.GamePort,
+                        MultiplayerProcess.Option(MultiplayerProcess.Arguments(process.Handle).Item1, "addonsDir")));
                 void Write(string name, string after)
                 {
                     if (after == (Read(name).GetString() ?? "")) return;

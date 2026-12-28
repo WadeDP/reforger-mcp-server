@@ -6,12 +6,13 @@ using Microsoft.Extensions.Logging;
 
 namespace ReforgerMcp;
 
-// Keeps test games away from the person at the PC. Woken by window events; nothing is polled.
+// Keeps test games away from the person at the PC. Woken by window events. A client is prepared before it has a window,
+// so new process IDs are listed 20 times a second, which takes 0.04 ms each.
 // Error dialogs: a diagnostic build stops behind a modal dialog on every script error, so clients time out and a test
 // never ends. Launches from these tools pass -nothrow. This answers Ignore for any other launch. The engine has
 // already written the error to console.log when the dialog opens.
 // Mouse: a client confines the cursor to its window while it believes it is active, which can be wrong. GameMouse takes
-// that ability away when the window is created. The window then goes behind the others, where no click lands on it.
+// that ability away while the client starts and lets its window open behind the others, where no click lands on it.
 internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundService
 {
     internal const string NoThrow = "-nothrow";
@@ -19,6 +20,7 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
     internal const string Background = "-window -nofocus -forceupdate";
     private const string ClientClass = "Arma Reforger";
     private const uint ObjectCreated = 0x8000, ObjectShown = 0x8002, OutOfContext = 0, SkipOwnProcess = 2, Quit = 0x12, Click = 0xF5, KeepSizePlaceAndFocus = 0x13;
+    private const uint ProcessCheckMilliseconds = 50;
     private const int ClipInset = 10; // The engine confines the cursor to its client area less this margin.
     private const nint Bottom = 1;
     private static readonly string[] Titles = ["Virtual machine exception", "We have Error() Check stated Line!"];
@@ -49,11 +51,50 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
         var hook = SetWinEventHook(ObjectCreated, ObjectShown, 0, handler, 0, 0, OutOfContext | SkipOwnProcess);
         if (hook == 0) throw new InvalidOperationException("Window events unavailable.");
         EnumWindows((window, unused) => { if (IsWindowVisible(window)) { if (IsErrorDialog(window)) _ = Answer(window, ct); else { FreeMouse(window); MoveBack(window); } } return true; }, 0);
+        var known = ProcessIds();
+        var starting = new Dictionary<int, int>();
+        TimerCallback prepare = (_, _, _, _) =>
+        {
+            var current = ProcessIds();
+            foreach (var id in current) if (!known.Contains(id) && IsClient(id)) starting[id] = 0;
+            known = current;
+            foreach (var (id, attempts) in starting.ToArray())
+                if (!current.Contains(id) || attempts > 100 || Prepare(id)) starting.Remove(id);
+                else starting[id] = attempts + 1;
+        };
+        var timer = SetTimer(0, 0, ProcessCheckMilliseconds, prepare);
         var thread = GetCurrentThreadId();
         using var stop = ct.Register(() => PostThreadMessage(thread, Quit, 0, 0));
         while (!ct.IsCancellationRequested && GetMessage(out var message, 0, 0, 0) > 0) DispatchMessage(ref message);
+        KillTimer(0, timer);
         UnhookWinEvent(hook);
         GC.KeepAlive(handler);
+        GC.KeepAlive(prepare);
+    }
+
+    private static HashSet<int> ProcessIds()
+    {
+        var ids = new int[8192];
+        return EnumProcesses(ids, ids.Length * sizeof(int), out var bytes) ? [.. ids.AsSpan(0, bytes / sizeof(int))] : [];
+    }
+
+    private static bool IsClient(int id)
+    {
+        try { using var process = Process.GetProcessById(id); return process.ProcessName.Equals(GameMouse.Executable, StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
+    }
+
+    // False while Windows is still loading the client; then it is tried again.
+    private static bool Prepare(int id)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(id);
+            var arguments = MultiplayerProcess.Arguments(process.Handle).Item1;
+            return arguments.Length > 0 && (!GameMouse.Applies(process.ProcessName, arguments) || GameMouse.Release(process) is not null);
+        }
+        catch (ArgumentException) { return true; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; } // Reported when its window opens.
     }
 
     private void FreeMouse(nint window)
@@ -141,6 +182,10 @@ internal sealed class GameWindows(ILogger<GameWindows> logger) : BackgroundServi
     private delegate void WinEvent(nint hook, uint type, nint window, int objectId, int childId, uint thread, uint time);
     [StructLayout(LayoutKind.Sequential)] private struct Message { public nint Window; public uint Id; public nint W, L; public uint Time; public int X, Y; }
     [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint first, uint last, nint module, WinEvent handler, uint process, uint thread, uint flags);
+    private delegate void TimerCallback(nint window, uint message, nuint id, uint time);
+    [DllImport("user32.dll")] private static extern nint SetTimer(nint window, nint id, uint milliseconds, TimerCallback callback);
+    [DllImport("user32.dll")] private static extern bool KillTimer(nint window, nint id);
+    [DllImport("kernel32.dll", EntryPoint = "K32EnumProcesses")] private static extern bool EnumProcesses(int[] ids, int size, out int needed);
     private delegate bool WindowCallback(nint window, nint value);
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public int Left, Top, Right, Bottom; }
