@@ -22,6 +22,11 @@ Clicking Workbench or selecting it through Windows remains possible. Once it is
 foreground, its normal activation, focus and positioning requests pass through.
 Dialogs remain visible to MCP inspection and can still block an operation.
 
+The same policy covers one import of the Workbench executable, `ClipCursor` (`0x2be9418`): starting Play cannot confine
+the mouse while another program is in front. Releasing the mouse always passes. `status` reports it as `cursor`. It is
+installed separately, so an editor that has only the Qt hooks of an earlier server version receives it too, and an
+unknown Workbench build leaves only this part `unavailable`.
+
 ## Scope and limits
 
 This is the installed Qt Windows platform's import boundary, not a global ban on

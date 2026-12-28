@@ -36,7 +36,7 @@ public sealed class TestServer(Configuration configuration, WorkbenchInstances i
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = folder, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         // The server's own game data comes first: the client's can be another version.
         foreach (var argument in (string[])["-gproj", projectPath, "-addonsDir", string.Join(",", [Path.Combine(folder, "addons"), .. Workbench.AddonSearch(config, projectPath)]),
-            "-server", world, "-maxFPS", "60", .. parameters, GameErrorDialogs.NoThrow, "-" + GameIsolation.Marker, Marker, "-profile", profile, "-addr", "127.0.0.1:" + port])
+            "-server", world, "-maxFPS", "60", .. parameters, GameWindows.NoThrow, "-" + GameIsolation.Marker, Marker, "-profile", profile, "-addr", "127.0.0.1:" + port])
             start.ArgumentList.Add(argument);
         return start;
     }

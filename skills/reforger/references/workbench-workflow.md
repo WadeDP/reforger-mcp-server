@@ -137,9 +137,15 @@ Measured on 2026-12-28 with 60-second tests: eight script changes with one test 
 
 A pass applies to the version the server started with. If you changed the tested code meanwhile, run the test again on the final version.
 
-### Error dialogs
+### Stay out of the user's way
 
-Servers, clients and named Workbenches started by these tools use `-nothrow`: script errors go to the log and the game continues. For servers and clients started by hand, the MCP server answers the error dialog with Ignore. So no dialog does not mean no error: always read `scriptErrors` or the log.
+The user works or plays on the same PC. A test must not open a dialog, come to the front or hold the mouse.
+
+- Prefer `test_server`, which has no window. Start a client only when the test needs a player or a picture, and close it when the test ends.
+- `workbench_multiplayer` starts clients as inactive windows behind the others. If you must start a client yourself, always pass `-window -nofocus -forceupdate -nothrow`; a server needs `-nothrow`. Without `-forceupdate` an inactive client stands still.
+- Never bring a client or Workbench to the front, click in it or send it keys. `capture_screenshot` works on covered windows, and runtime calls need no focus.
+- Script errors go to the log and the game continues. The MCP server answers any remaining error dialog with Ignore. So no dialog does not mean no error: always read `scriptErrors` or the log.
+- A client holds the mouse only after the user clicks into it; Alt+Tab frees it. If the user reports a locked mouse otherwise, check that the MCP server is running and up to date.
 
 `Dedicated server is not correctly configured to connect to the BI backend` comes from the base game on every local dedicated server when a script asks for a player's identity. Ignore it there. The identity is then empty, so code that stores data by player identity needs a fallback for local tests.
 

@@ -32,7 +32,15 @@ Other editors are not changed. Their start result has a `warning` when the port 
 
 ## Script error dialogs
 
-Diagnostic builds stop behind a modal dialog on each script error (`Virtual machine exception`, `We have Error() Check stated Line!`). A stopped server drops its clients. Every start through these tools therefore adds `-nothrow` to the live server and client parameters, and named or tool-launched Workbenches get it too: the error is still written to `console.log`. `GameErrorDialogs.cs` answers Ignore for servers and clients started any other way. It is woken by a window event, ignores Workbench, and took 0.14 seconds in the live test.
+Diagnostic builds stop behind a modal dialog on each script error (`Virtual machine exception`, `We have Error() Check stated Line!`). A stopped server drops its clients. Every start through these tools therefore adds `-nothrow` to the live server and client parameters, and named or tool-launched Workbenches get it too: the error is still written to `console.log`. `GameWindows.cs` answers Ignore for servers and clients started any other way. It is woken by a window event and took 0.14 seconds in the live test.
+
+## Focus and mouse
+
+Clients also get `-window -nofocus -forceupdate`, the options of the base game's own automated tests. `GameWindows.cs` moves a `-nofocus` client behind the other windows when it opens.
+
+A client confines the cursor to its window on every frame while it believes it is active. It takes that from `WM_ACTIVATEAPP`, which can arrive although Windows refused the activation; the client then holds the mouse from the background until it closes. While a diagnostic client runs, `GameWindows.cs` checks the cursor area every 200 ms and sends a background client that holds it the missing deactivation. In the live test on 2026-12-28 the mouse stayed locked without this and was free after 0.06 seconds with it. A client the user clicks into keeps the mouse as usual.
+
+Workbench confines the cursor when Play starts, for about half a second even in the background. The [background policy](workbench-focus.md) blocks that call while another program is in front.
 
 ## Test server
 

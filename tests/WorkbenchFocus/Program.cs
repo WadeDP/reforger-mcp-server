@@ -40,6 +40,12 @@ try
         Check(hook(789) == 77 && calls == 2 && observed[0] == 789, "disabled activation passed " + i);
     }
     Marshal.WriteByte(data, 8, 1); foregroundPid = 999;
+    var clip = Stub<One>(NativeWorkbench.CursorKind, one);
+    Check(clip(456) == 1 && calls == 0, "background cursor confinement blocked");
+    Check(clip(0) == 77 && calls == 1 && observed[0] == 0, "background cursor release passed");
+    foregroundPid = 100;
+    Check(clip(456) == 77 && calls == 2 && observed[0] == 456, "foreground cursor confinement passed");
+    foregroundPid = 999;
     var show = Stub<Two>(6, two);
     foreach (var command in new[] { 1, 3, 5, 9, 10 })
         Check(show(456, command) == 77 && observed.SequenceEqual(new long[] { 456, 8 }), "preserve size without activation on show " + command);

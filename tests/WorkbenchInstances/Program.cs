@@ -116,7 +116,7 @@ try
     Check(await TestReports.WaitCommand(configuration, [999_991, 999_992], printed) == 0 && printed.ToString().Trim().Split('\n').Length == 2, "wait command prints one line per test and succeeds when all pass");
     TestReports.Write(configuration, TestReports.Create(999_993, "MYTEST", "FAIL", "exited", 1, [], []), null);
     Check(await TestReports.WaitCommand(configuration, [999_993], TextWriter.Null) == 2, "wait command reports a failed test in its exit code");
-    Check(GameIsolation.Quiet("") == "-nothrow" && GameIsolation.Quiet("-x 1") == "-x 1 -nothrow" && GameIsolation.Quiet("-NoThrow -x") == "-NoThrow -x", "error dialogs switched off once, other parameters kept");
+    Check(GameIsolation.Quiet("", false) == "-nothrow" && GameIsolation.Quiet("-x 1", false) == "-x 1 -nothrow" && GameIsolation.Quiet("-NoThrow -x", false) == "-NoThrow -x" && GameIsolation.Quiet("-noFocus", true) == "-noFocus -nothrow -window -forceupdate", "error dialogs and focus switched off once, other parameters kept");
 
     // Names and ports.
     foreach (var bad in new[] { "", "A", "../x", "-a", "a b", "a\n", new string('a', 33) })
@@ -199,6 +199,9 @@ try
     Check(server.StartsWith("-scrDefine X ") && server.EndsWith($" -addr 127.0.0.1:{a.GamePort}") && server.Contains($"-profile \"{a.Directory.Replace('\\', '/')}/server\""), "server keeps own parameters and gets the instance port and profile last");
     Check(server.Contains(" -nothrow ") && GameIsolation.Apply(server.Replace(" -nothrow", ""), a, "server", "addr", a.GamePort) == server, "parameters from an earlier version are upgraded in place");
     Check(GameIsolation.Apply(server, a, "server", "addr", 2199) == server.Replace($":{a.GamePort}", ":2199"), "reapplying replaces only the managed part");
+    var background = GameIsolation.Apply("-noSound", a, "client1", "client", 2101);
+    Check(background.Contains(" -window -nofocus -forceupdate ") && !server.Contains("-nofocus") && GameIsolation.Apply(background, a, "client1", "client", 2101) == background &&
+        GameIsolation.Apply(background.Replace(" -window -nofocus -forceupdate", ""), a, "client1", "client", 2101) == background, "clients open as inactive windows, added once");
     Check(GameIsolation.Apply(GameIsolation.Apply("", a, "client1", "client", 2101), a, "client1", null, 0).IndexOf("-client", StringComparison.Ordinal) < 0, "address removed when it does not apply");
     string[] client = ["game.exe", "-client", "-rpl-reconnect", "-profile", "PeerPlugin1", "-reforgerMcp", "a", "-profile", "C:/i/client1", "-client", "127.0.0.1:2105"];
     Check(GameProcesses.Role("ArmaReforgerSteamDiag", client) == "client" && GameProcesses.TargetPort(client) == 2105 && GameProcesses.TargetPort(["x", "-client", "-nofocus"]) == 2001, "client target port from last option, stock default otherwise");

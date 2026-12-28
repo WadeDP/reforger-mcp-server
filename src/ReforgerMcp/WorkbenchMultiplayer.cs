@@ -99,7 +99,7 @@ public sealed partial class WorkbenchSession
                     next = "After the processes start, log_sessions() lists them with their Workbench, server link and logs." };
                 return result;
             }
-            // Separates this launch from other editors' servers and clients. Only a named instance's port and profiles are changed; all launches get -nothrow.
+            // Separates this launch from other editors' servers and clients. Only a named instance's port and profiles are changed; all launches get -nothrow, and clients open as inactive windows.
             (int? Port, string? Warning) PrepareGame()
             {
                 string? TryRead(string from, string name)
@@ -113,10 +113,10 @@ public sealed partial class WorkbenchSession
                 int? Holder(int candidate) => owners.Where(o => o.Value.Contains(candidate)).Select(o => (int?)o.Key).FirstOrDefault();
                 if (Managed is not { GamePort: > 0 } instance)
                 {
-                    if (tool == "dedicated") Write("parameters", GameIsolation.Quiet(Read("parameters").GetString() ?? ""));
+                    if (tool == "dedicated") Write("parameters", GameIsolation.Quiet(Read("parameters").GetString() ?? "", client: false));
                     for (var i = 0; i < count; i++)
                         if (Read($"peer.{i}.enabled").ToString().Equals("true", StringComparison.OrdinalIgnoreCase))
-                            Write($"peer.{i}.parameters", GameIsolation.Quiet(Read($"peer.{i}.parameters").GetString() ?? ""));
+                            Write($"peer.{i}.parameters", GameIsolation.Quiet(Read($"peer.{i}.parameters").GetString() ?? "", client: true));
                     if (tool != "dedicated" || !direct) return (null, null);
                     var address = MultiplayerProcess.Option(Read("parameters").GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries), "addr");
                     var configured = int.TryParse(address?.Split(':').Last(), out var explicitPort) ? explicitPort : GameProcesses.DefaultPort;

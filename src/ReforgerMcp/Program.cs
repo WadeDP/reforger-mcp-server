@@ -72,7 +72,7 @@ try
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService(sp => sp.GetRequiredService<WorkbenchChoices>());
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<WorkbenchAssertionMonitor>();
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<WorkbenchFocusMonitor>();
-    if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<GameErrorDialogs>();
+    if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<GameWindows>();
     if (args.Length == 2 || serveHttp)
     {
         var mcp = builder.Services.AddMcpServer(options => options.ServerInstructions = ServerGuide.Text)
