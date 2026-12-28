@@ -44,7 +44,7 @@ A client confines the cursor to its window on every frame while it believes it i
 
 This applies only to `ArmaReforgerSteamDiag.exe` started with `-nofocus`. The BattlEye service was not running during these tests. The normal game (`ArmaReforgerSteam.exe`) and its launcher are never opened, read or changed, and are not listed by the status tools. Changing the memory of a protected game could lead to a ban, so keep it this way.
 
-`ArmaReforgerServerDiag.exe` is a console program, so Windows opened a console window for it in front. Workbench's own `CreateProcessA` call for that program now carries `CREATE_NO_WINDOW`. The server writes the same text to its `console.log`.
+`ArmaReforgerServerDiag.exe` is a console program, so Windows opened a console window for it in front. Workbench's own `CreateProcessA` call for that program now carries `CREATE_NO_WINDOW`. The server writes the same text to its `console.log`. In an editor without that hook, such as one the user opened, `ServerConsole.cs` hides the console or Windows Terminal window as it opens and closes it when no server runs anymore. A server that the user starts by hand keeps its window.
 
 The stock plugins pass the editor's addon folders without quotes. A path with a space, such as the default Steam folder, ends early and the game stops at a "Missing Addon" dialog. Launches from a named editor therefore pass the editor's folders again, in quotes and together with the saved ones.
 

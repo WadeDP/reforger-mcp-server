@@ -164,6 +164,7 @@ try
     var crash = Enumerable.Range(0, 3).SelectMany(i => new LogEvent[] { new(10 + i * 4, "SCRIPT", "error", "12:00:0" + i + ".000 SCRIPT (E): Virtual Machine Exception"),
         new(11 + i * 4, "SCRIPT", "error", ""), new(12 + i * 4, "SCRIPT", "error", "Reason: NULL"), new(13 + i * 4, "SCRIPT", "error", "Function: 'F'") });
     Check(new LogEvent(1, "ENGINE", "error", "09:00:00.000 ENGINE    (E): Addon 'Sample' not found").ScriptError && !new LogEvent(1, "ENGINE", "error", "09:00:00.000 ENGINE    (E): File not found").ScriptError, "missing addon is reported with the script errors");
+    Check(ServerConsole.IsServerTitle(@"C:\Program Files (x86)\Steam\ArmaReforgerServerDiag.exe") && !ServerConsole.IsServerTitle("PowerShell"), "a server console is known by its title");
     var noon = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
     double Idle(int call, int kept, int files, int logs) => WorkbenchUse.Idle(noon, noon.AddMinutes(-call), noon.AddMinutes(kept), noon.AddMinutes(-files), noon.AddMinutes(-logs)).TotalMinutes;
     Check(Idle(90, -1, 500, 500) == 90 && Idle(90, 5, 500, 500) == 0 && Idle(90, -1, 20, 500) == 20, "an editor is in use while kept open or while files of its addon change");

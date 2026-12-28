@@ -61,7 +61,11 @@ internal static partial class GameProcesses
     private static bool IsLocal(string[] args) => MultiplayerProcess.Option(args, "client") is not { } value || value.StartsWith('-') ||
         value.Split(':')[0] is "127.0.0.1" or "localhost";
 
-    internal static Owner? FindOwner(Game game, WorkbenchInstances instances)
+    internal static Owner? FindOwner(Game game, WorkbenchInstances instances) =>
+        FromWorkbench(game) is { } parent ? new(parent.Id, instances.Managed(parent.Id, parent.Started)?.Name) : null;
+
+    // The Workbench that started this program.
+    internal static (int Id, long Started)? FromWorkbench(Game game)
     {
         if (game.ParentId is not { } id) return null;
         try
@@ -70,7 +74,7 @@ internal static partial class GameProcesses
             var started = parent.StartTime.ToUniversalTime();
             // A reused PID belongs to a process younger than its supposed child.
             if (started > game.StartedUtc || !parent.ProcessName.StartsWith("ArmaReforgerWorkbench", StringComparison.OrdinalIgnoreCase)) return null;
-            return new(id, instances.Managed(id, started.Ticks)?.Name);
+            return (id, started.Ticks);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception) { return null; }
     }

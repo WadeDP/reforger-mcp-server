@@ -20,7 +20,7 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
     // What the base game's own automated tests pass; without -forceupdate an inactive client stands still.
     internal const string Background = "-window -nofocus -forceupdate";
     private const string ClientClass = "Arma Reforger";
-    private const uint ObjectCreated = 0x8000, ObjectShown = 0x8002, OutOfContext = 0, SkipOwnProcess = 2, Quit = 0x12, Click = 0xF5, KeepSizePlaceAndFocus = 0x13;
+    private const uint ObjectCreated = 0x8000, ObjectShown = 0x8002, ObjectNamed = 0x800C, OutOfContext = 0, SkipOwnProcess = 2, Quit = 0x12, Click = 0xF5, KeepSizePlaceAndFocus = 0x13;
     private const uint ProcessCheckMilliseconds = 15;
     private const int ClipInset = 10; // The engine confines the cursor to its client area less this margin.
     private const nint Bottom = 1;
@@ -56,9 +56,11 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
     private void Listen(CancellationToken ct)
     {
         Locate();
+        var consoles = new ServerConsole();
         WinEvent handler = (_, type, window, objectId, _, _, _) =>
         {
             if (objectId != 0) return;
+            if (type is ObjectShown or ObjectNamed) consoles.Changed(window, type == ObjectShown);
             if (type is ObjectCreated or ObjectShown) HideSplash(window, type == ObjectShown);
             if (type == ObjectCreated) FreeMouse(window);
             else if (type != ObjectShown) return;
@@ -66,13 +68,16 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
             else MoveBack(window);
         };
         var hook = SetWinEventHook(ObjectCreated, ObjectShown, 0, handler, 0, 0, OutOfContext | SkipOwnProcess);
-        if (hook == 0) throw new InvalidOperationException("Window events unavailable.");
-        EnumWindows((window, unused) => { if (IsWindowVisible(window)) { if (IsErrorDialog(window)) _ = Answer(window, ct); else { FreeMouse(window); MoveBack(window); } } return true; }, 0);
+        var names = SetWinEventHook(ObjectNamed, ObjectNamed, 0, handler, 0, 0, OutOfContext | SkipOwnProcess);
+        if (hook == 0 || names == 0) throw new InvalidOperationException("Window events unavailable.");
+        EnumWindows((window, unused) => { if (IsWindowVisible(window)) { consoles.Existing(window); if (IsErrorDialog(window)) _ = Answer(window, ct); else { FreeMouse(window); MoveBack(window); } } return true; }, 0);
         var known = ProcessIds();
         var starting = new Dictionary<int, int>();
         var quiet = new HashSet<int>();
+        var checks = 0;
         TimerCallback prepare = (_, _, _, _) =>
         {
+            if (++checks % 64 == 0) consoles.Tick(); // About once a second.
             var current = ProcessIds();
             foreach (var id in current) if (!known.Contains(id) && IsGame(id)) starting[id] = 0;
             known = current;
@@ -86,6 +91,7 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
         while (!ct.IsCancellationRequested && GetMessage(out var message, 0, 0, 0) > 0) DispatchMessage(ref message);
         KillTimer(0, timer);
         UnhookWinEvent(hook);
+        UnhookWinEvent(names);
         GC.KeepAlive(handler);
         GC.KeepAlive(prepare);
     }
