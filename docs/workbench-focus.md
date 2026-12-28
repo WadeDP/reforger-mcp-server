@@ -33,7 +33,8 @@ An editor that a chat opened (a named instance, or its profile in `workbench-ins
 to itself. The `ShowWindow` wrapper does not show the splash screen or the progress windows of a script reload, and
 places every other new window behind the others while another program is in front. It recognizes them by title, caption
 and size: no caption and "Arma Reforger Workbench" before the main window, "Form", and a companion up to 170 pixels wide.
-Editors the user opened show everything as before.
+For any other editor, `GameWindows.cs` makes the splash screen transparent when it is created and hides it when it is
+shown, with window calls only. Everything else in editors the user opened is as before.
 
 The sixth import is `CreateProcessA` (`0x2be05b0`): the dedicated server starts without a console window. See
 [Focus and mouse](workbench-multiplayer.md#focus-and-mouse).

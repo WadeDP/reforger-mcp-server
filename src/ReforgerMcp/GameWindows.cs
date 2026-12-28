@@ -24,6 +24,8 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
     private const uint ProcessCheckMilliseconds = 15;
     private const int ClipInset = 10; // The engine confines the cursor to its client area less this margin.
     private const nint Bottom = 1;
+    private const int Style = -16, ExtendedStyle = -20, Caption = 0xC00000, Child = 0x40000000, Layered = 0x80000, ClickThrough = 0x20;
+    private const uint UseAlpha = 2;
     private static readonly string[] Titles = ["Virtual machine exception", "We have Error() Check stated Line!"], StartTitles = ["Missing Addon", "Engine error"];
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
@@ -57,6 +59,7 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
         WinEvent handler = (_, type, window, objectId, _, _, _) =>
         {
             if (objectId != 0) return;
+            if (type is ObjectCreated or ObjectShown) HideSplash(window, type == ObjectShown);
             if (type == ObjectCreated) FreeMouse(window);
             else if (type != ObjectShown) return;
             else if (IsErrorDialog(window)) _ = Answer(window, ct);
@@ -124,6 +127,28 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
             if (process is not null && GameMouse.Release(process) > 0 && GetClipCursor(out var clip) && ConfinedTo(clip, window)) ClipCursor(0);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { logger.LogWarning(ex, "A test client can still take the mouse."); }
+    }
+
+    // The splash screen of any Workbench, also one the user opened: transparent before it is drawn, then hidden.
+    // The window calls suffice, so an editor that is not ours is not changed otherwise.
+    private static void HideSplash(nint window, bool shown)
+    {
+        if (!Text(window, GetClassName).StartsWith("Qt", StringComparison.Ordinal) || Text(window, CaptureNative.GetWindowText) != "Arma Reforger Workbench") return;
+        var style = GetWindowLong(window, Style);
+        if ((style & Caption) == Caption || (style & Child) != 0) return;
+        CaptureNative.GetWindowThreadProcessId(window, out var id);
+        try { using var process = Process.GetProcessById((int)id); if (process.ProcessName != "ArmaReforgerWorkbenchSteamDiag") return; }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return; }
+        var opened = false; // Once the main window is open, windows without a caption are menus and tips.
+        EnumWindows((other, unused) =>
+        {
+            CaptureNative.GetWindowThreadProcessId(other, out var owner);
+            return !(opened = owner == id && IsWindowVisible(other) && Text(other, CaptureNative.GetWindowText).StartsWith("Enfusion Workbench", StringComparison.Ordinal));
+        }, 0);
+        if (opened) return;
+        SetWindowLong(window, ExtendedStyle, GetWindowLong(window, ExtendedStyle) | Layered | ClickThrough);
+        SetLayeredWindowAttributes(window, 0, 0, UseAlpha);
+        if (shown) ShowWindowAsync(window, 0);
     }
 
     private static void MoveBack(nint window)
@@ -213,6 +238,9 @@ internal sealed class GameWindows(Configuration configuration, ILogger<GameWindo
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, nint value);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint window, int index, int value);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern bool ClipCursor(nint area);

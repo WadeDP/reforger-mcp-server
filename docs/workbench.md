@@ -54,8 +54,15 @@ Each name owns `<dataDirectory>/workbench-instances/instance-<name>/`:
 
 Reusing the name of a closed instance restores its preferences and profile. A name that is still running, or a project already open in another named instance, is refused.
 
+### Closing unused editors
+
+`workbench_close(processId)` closes a named editor as its own X button does, then ends the servers and clients it started. Workbench decides whether something is unsaved. In that case the save dialog is cancelled and the result is `unsaved`; `action="discard"` drops the changes. `action="keep", hours=1-24` keeps an unused editor open.
+
+The server also closes a named editor that nothing has used for `idleCloseMinutes`. Use means: a call that names the editor, also while it is still running; a changed file in the project, in copies beside it, or in an addon it depends on; the user working in its window; or new log lines, for up to three hours after the last other use. An editor with unsaved work or an open dialog stays open, and `workbench_status` shows `idleMinutes` and the reason as `keptOpen`. The next call for a closed editor explains what happened. An editor without an instance name is never closed. After a server restart the time starts again, and an earlier `keep` no longer applies.
+
 Optional settings under `workbench`:
 
+- `idleCloseMinutes` (default 60, valid 10–1440, 0 turns it off): see above.
 - `instancePortStart` (default 5790, valid 3500–8901): the first of 100 ports to try. Occupied ports and `runtimePort` are skipped.
 - `gamePortStart` (default 2101, valid 1024–65436): the first of 100 UDP ports to try for the instance's dedicated server.
 - `sharedProfileDirectory`: your normal profile, usually `${Documents}/My Games/ArmaReforgerWorkbench/profile`. Its `scripts` are copied into the instance at every launch. Set this if Workbench plugins or tools are installed there.

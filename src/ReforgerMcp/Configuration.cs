@@ -83,6 +83,8 @@ public sealed record Configuration
                 throw new InvalidDataException("workbench.runtimePort must be an explicit local NET API port (1-65535).");
             if (workbench.InstancePortStart is < 3500 or > 8901) // Workbench accepts NET API ports 3500-9000.
                 throw new InvalidDataException("workbench.instancePortStart must be between 3500 and 8901.");
+            if (workbench.IdleCloseMinutes is not 0 and (< 10 or > 1440))
+                throw new InvalidDataException("workbench.idleCloseMinutes must be 0 or 10-1440.");
             if (workbench.GamePortStart is < 1024 or > 65436)
                 throw new InvalidDataException("workbench.gamePortStart must be between 1024 and 65436.");
             if (!Path.GetExtension(workbench.Executable).Equals(".exe", StringComparison.OrdinalIgnoreCase))
@@ -204,6 +206,8 @@ public sealed record WorkbenchConfiguration
     public string? SharedProfileDirectory { get; init; }
     // Dedicated servers of named instances use the first free UDP port from here.
     public int GamePortStart { get; init; } = 2101;
+    // A named editor that nothing used for this long is closed if nothing is unsaved; 0 turns this off.
+    public int IdleCloseMinutes { get; init; } = 60;
     // Diagnostic server for test_server; by default the one Steam installs beside the tools.
     public string? ServerExecutable { get; init; }
 }

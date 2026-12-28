@@ -73,15 +73,21 @@ try
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<WorkbenchAssertionMonitor>();
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<WorkbenchFocusMonitor>();
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<GameWindows>();
+    builder.Services.AddSingleton<WorkbenchClosing>();
+    if (args.Length == 2 || serveHttp) builder.Services.AddHostedService(sp => sp.GetRequiredService<WorkbenchClosing>());
     if (args.Length == 2 || serveHttp)
     {
         var mcp = builder.Services.AddMcpServer(options => options.ServerInstructions = ServerGuide.Text)
-            .WithTools<EngineTools>(ToolOutput.Json).WithTools<PakTools>(ToolOutput.Json).WithTools<WorkbenchTools>(ToolOutput.Json).WithTools<CaptureTools>(ToolOutput.Json).WithTools<VideoTools>(ToolOutput.Json).WithTools<WorkbenchScriptTools>(ToolOutput.Json).WithTools<WorkbenchEntityTools>(ToolOutput.Json).WithTools<WorkbenchTargetTools>(ToolOutput.Json).WithTools<WorkbenchPrefabTools>(ToolOutput.Json).WithTools<WorkbenchAnimationTools>(ToolOutput.Json).WithTools<MotionTools>(ToolOutput.Json).WithTools<WorkbenchRuntimeTools>(ToolOutput.Json).WithTools<WorkbenchRuntimeSetupTools>(ToolOutput.Json).WithTools<WorkbenchHistoryTools>(ToolOutput.Json).WithTools<WorkbenchMultiplayerTools>(ToolOutput.Json).WithTools<WorkbenchWindowTools>(ToolOutput.Json).WithTools<LogTools>(ToolOutput.Json).WithTools<TestServerTools>(ToolOutput.Json).WithTools<ProjectTools>(ToolOutput.Json).WithTools<WorkbenchChoicesTools>(ToolOutput.Json).WithTools<WorkbenchExtensionTools>(ToolOutput.Json);
+            .WithTools<EngineTools>(ToolOutput.Json).WithTools<PakTools>(ToolOutput.Json).WithTools<WorkbenchTools>(ToolOutput.Json).WithTools<WorkbenchClosingTools>(ToolOutput.Json).WithTools<CaptureTools>(ToolOutput.Json).WithTools<VideoTools>(ToolOutput.Json).WithTools<WorkbenchScriptTools>(ToolOutput.Json).WithTools<WorkbenchEntityTools>(ToolOutput.Json).WithTools<WorkbenchTargetTools>(ToolOutput.Json).WithTools<WorkbenchPrefabTools>(ToolOutput.Json).WithTools<WorkbenchAnimationTools>(ToolOutput.Json).WithTools<MotionTools>(ToolOutput.Json).WithTools<WorkbenchRuntimeTools>(ToolOutput.Json).WithTools<WorkbenchRuntimeSetupTools>(ToolOutput.Json).WithTools<WorkbenchHistoryTools>(ToolOutput.Json).WithTools<WorkbenchMultiplayerTools>(ToolOutput.Json).WithTools<WorkbenchWindowTools>(ToolOutput.Json).WithTools<LogTools>(ToolOutput.Json).WithTools<TestServerTools>(ToolOutput.Json).WithTools<ProjectTools>(ToolOutput.Json).WithTools<WorkbenchChoicesTools>(ToolOutput.Json).WithTools<WorkbenchExtensionTools>(ToolOutput.Json);
         if (serveHttp) mcp.WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
         else mcp.WithStdioServerTransport();
         mcp.WithRequestFilters(filters => filters.AddCallToolFilter(next =>
-            async (request, token) => await activityLifetime.Log!.Invoke(request, async (inner, innerToken) =>
-                TestReports.Announce(config, inner.Params, await ToolOutput.ExplainArguments(next)(inner, innerToken)), token))
+            async (request, token) =>
+            {
+                using var use = request.Services?.GetService<WorkbenchInstances>()?.Using(request.Params?.Arguments);
+                return await activityLifetime.Log!.Invoke(request, async (inner, innerToken) =>
+                TestReports.Announce(config, inner.Params, await ToolOutput.ExplainArguments(next)(inner, innerToken)), token);
+            })
             // A stable order keeps the client's cached prompt valid across server restarts.
             .AddListToolsFilter(next => async (request, token) =>
             {

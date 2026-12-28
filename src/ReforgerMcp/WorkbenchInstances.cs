@@ -29,6 +29,7 @@ internal sealed class WorkbenchContext
     public Configuration Configuration { get; }
     public WorkbenchWindows Windows { get; }
     public WorkbenchSession Session { get; }
+    public WorkbenchUse Use { get; } = new();
 
     public WorkbenchContext(int processId, long started, ManagedInstance? managed, Configuration configuration)
     {
@@ -48,6 +49,7 @@ public sealed partial class WorkbenchInstances
     private readonly Configuration configuration;
     private readonly object gate = new();
     private readonly List<WorkbenchContext> contexts = [];
+    private readonly Dictionary<int, string> closed = [];
     private readonly Dictionary<string, ManagedInstance> managed = new(StringComparer.Ordinal);
 
     public WorkbenchInstances(Configuration configuration)
@@ -214,6 +216,45 @@ public sealed partial class WorkbenchInstances
     // A missing processId is accepted only while it is unambiguous.
     internal WorkbenchContext Resolve(int? processId)
     {
+        var context = Select(processId);
+        context.Use.Touch();
+        return context;
+    }
+
+    internal void Closed(WorkbenchContext context, string? reason)
+    {
+        lock (gate) if (reason is null) closed.Remove(context.ProcessId); else closed[context.ProcessId] = $"Instance '{context.Managed!.Name}' {reason}. To go on, open {context.Managed.ProjectPath} again with the same instance name, which restores its settings. ";
+    }
+
+    // Marks the editors that a call names as in use until it returns. A call names its editor by processId or by an ID made for it.
+    internal IDisposable Using(IEnumerable<KeyValuePair<string, JsonElement>>? arguments)
+    {
+        var uses = new List<WorkbenchUse>();
+        foreach (var (key, value) in arguments ?? [])
+        {
+            var id = value.ValueKind == JsonValueKind.Number && key is "processId" or "workbenchProcessId" && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number
+                : value.ValueKind == JsonValueKind.String && IdPattern().Match(value.GetString()!) is { Success: true } match && int.TryParse(match.Groups[1].Value, out var named) ? named : 0;
+            if (id == 0) continue;
+            bool known; lock (gate) known = contexts.Any(c => c.ProcessId == id);
+            if (!known && configuration.Workbench is not null) Live(); // The first call for a new editor counts too.
+            lock (gate) if (contexts.LastOrDefault(c => c.ProcessId == id) is { } context) uses.Add(context.Use);
+        }
+        foreach (var use in uses) use.Begin();
+        return new Release(() => { foreach (var use in uses) use.End(); });
+    }
+
+    private sealed class Release(Action action) : IDisposable { public void Dispose() => action(); }
+
+    // Minutes since the last call, and why an unused editor is still open.
+    internal (int Minutes, string? Kept) Idle(int processId)
+    {
+        lock (gate) return contexts.LastOrDefault(c => c.ProcessId == processId)?.Use is { } use ? ((int)(DateTime.UtcNow - use.Read().Last).TotalMinutes, use.Kept) : (0, null);
+    }
+
+    private string WhyClosed(int? processId) { lock (gate) return processId is { } id && closed.TryGetValue(id, out var reason) ? reason : ""; }
+
+    private WorkbenchContext Select(int? processId)
+    {
         var live = Live();
         if (processId is null)
             return live.Length switch
@@ -224,7 +265,7 @@ public sealed partial class WorkbenchInstances
                     string.Join("; ", live.Select(Describe)) + ".")
             };
         return live.FirstOrDefault(c => c.ProcessId == processId) ?? throw new InvalidOperationException(
-            $"No controllable Workbench has processId {processId}. Running: " +
+            WhyClosed(processId) + $"No controllable Workbench has processId {processId}. Running: " +
             (live.Length == 0 ? "none" : string.Join("; ", live.Select(Describe))) + ".");
     }
 
@@ -239,7 +280,7 @@ public sealed partial class WorkbenchInstances
         var match = IdPattern().Match(id ?? "");
         if (match.Success && int.TryParse(match.Groups[1].Value, CultureInfo.InvariantCulture, out var processId))
             lock (gate)
-                if (contexts.LastOrDefault(c => c.ProcessId == processId) is { } context) return context;
+                if (contexts.LastOrDefault(c => c.ProcessId == processId) is { } context) { context.Use.Touch(); return context; }
         throw new ArgumentException("Unknown or expired ID. Inspect the intended Workbench again; never replay an uncertain action.");
     }
 }

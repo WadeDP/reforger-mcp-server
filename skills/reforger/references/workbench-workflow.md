@@ -51,7 +51,15 @@ The instance has its own settings, profile, logs, NET API port and dedicated-ser
 - If you lost the `processId`, for example after a long chat, find your instance name in `workbench_status`. If your editor crashed, open the same name again.
 - Embedded Play with the Peer Tool is not separated between editors. Test several players with a dedicated server from your instance.
 
-**When you finish**, save, then close your editor and the server and clients it started. Each editor uses 1 GB of memory or more. Close nothing you did not open.
+**Keep it open or close it**
+
+An open editor takes 5 GB of memory or more, and opening it again takes long. So decide by what comes next:
+
+- More tests are planned, or you are still changing the addon: leave it open and call nothing. Never close and reopen between tests.
+- No more tests are planned: save, then `workbench_close(processId)` in the same turn, before the final answer. It also ends the server and clients that the editor started. With `unsaved` it stays open: save and close again, or use `action="discard"` for changes nobody needs.
+- The next test waits for something slow, such as an answer from the user, and will surely follow: `workbench_close(processId, action="keep", hours=4)`.
+
+An editor that a chat opened and then forgot is closed after 60 minutes without calls, file changes in its addon or its dependencies, a running test, or use by the user. It is never closed with unsaved work. If a call says that your editor was closed, open the same instance name again. Close nothing you did not open.
 
 If `workbench_open_project` has no `instance` input, the running server or your tool list is outdated: see [MCP recovery](mcp-recovery.md). Until that is fixed, do not close or switch an editor someone else is using.
 

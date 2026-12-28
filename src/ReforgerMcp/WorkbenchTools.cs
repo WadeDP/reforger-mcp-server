@@ -43,12 +43,13 @@ public sealed class WorkbenchTools(Workbench workbench, PakStore store, Workbenc
             var id = editor!["processId"]!.GetValue<int>();
             ids.Add(id);
             string? log = null;
+            var idle = instances!.Idle(id);
             try { using var process = System.Diagnostics.Process.GetProcessById(id); log = logs!.WorkbenchSource(process); }
             catch (ArgumentException) { } // Exited during the observation.
             var row = ToolOutput.Compact(new
             {
                 processId = id, instance = editor["instance"]?["name"], project = editor["instance"]?["project"], windowTitle = editor["windowTitle"],
-                responding = editor["responding"], runtimePort = editor["instance"]?["runtimePort"], logSource = log, observationError = editor["observationError"]
+                responding = editor["responding"], runtimePort = editor["instance"]?["runtimePort"], logSource = log, idleMinutes = idle.Minutes >= 10 ? idle.Minutes : (int?)null, keptOpen = idle.Kept, observationError = editor["observationError"]
             });
             if (Games(games.Where(g => g.WorkbenchProcessId == id)) is { Count: > 0 } owned) row["games"] = owned;
             return (System.Text.Json.Nodes.JsonNode?)row;
@@ -58,7 +59,7 @@ public sealed class WorkbenchTools(Workbench workbench, PakStore store, Workbenc
     }
 
     [McpServerTool(Name = "workbench_terminate", ReadOnly = false, Destructive = true, OpenWorld = false)]
-    [Description("Force-terminate explicit processId; unsaved work is lost.")]
+    [Description("Kill a frozen editor by processId; unsaved work is lost. Otherwise use workbench_close.")]
     public object Terminate(int processId) => Report(() => workbench.Terminate(processId));
 
     [McpServerTool(Name = "workbench_open_project", ReadOnly = false, Destructive = false, OpenWorld = true)]

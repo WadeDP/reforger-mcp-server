@@ -164,6 +164,23 @@ try
     var crash = Enumerable.Range(0, 3).SelectMany(i => new LogEvent[] { new(10 + i * 4, "SCRIPT", "error", "12:00:0" + i + ".000 SCRIPT (E): Virtual Machine Exception"),
         new(11 + i * 4, "SCRIPT", "error", ""), new(12 + i * 4, "SCRIPT", "error", "Reason: NULL"), new(13 + i * 4, "SCRIPT", "error", "Function: 'F'") });
     Check(new LogEvent(1, "ENGINE", "error", "09:00:00.000 ENGINE    (E): Addon 'Sample' not found").ScriptError && !new LogEvent(1, "ENGINE", "error", "09:00:00.000 ENGINE    (E): File not found").ScriptError, "missing addon is reported with the script errors");
+    var noon = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    double Idle(int call, int kept, int files, int logs) => WorkbenchUse.Idle(noon, noon.AddMinutes(-call), noon.AddMinutes(kept), noon.AddMinutes(-files), noon.AddMinutes(-logs)).TotalMinutes;
+    Check(Idle(90, -1, 500, 500) == 90 && Idle(90, 5, 500, 500) == 0 && Idle(90, -1, 20, 500) == 20, "an editor is in use while kept open or while files of its addon change");
+    Check(Idle(90, -1, 500, 1) == 1 && Idle(200, -1, 500, 1) == 200, "a running test counts as use, a forgotten server does not");
+    var use = new WorkbenchUse();
+    use.Begin(); var during = use.Read().Last; Thread.Sleep(20);
+    Check(use.Read().Last > during, "a call in progress counts as use until it returns");
+    use.End(); use.Kept = "unsaved"; use.Seen(DateTime.UtcNow.AddHours(-1));
+    Check(use.Kept == "unsaved", "older file changes do not count"); use.Touch();
+    Check(use.Kept is null, "a new call ends the unused state");
+    var work = Path.Combine(root, "work"); string Addon(string folder, string guid, string needs) { var d = Path.Combine(work, folder); Directory.CreateDirectory(d); var f = Path.Combine(d, "addon.gproj"); File.WriteAllText(f, $"GameProject {{\n ID \"{Path.GetFileName(folder)}\"\n GUID \"{guid}\"\n Dependencies {{\n  \"{needs}\"\n }}\n}}\n"); return f; }
+    var main = Addon("addons/Main", "AAAAAAAAAAAAAAA1", "AAAAAAAAAAAAAAA2"); Addon("addons/Library", "AAAAAAAAAAAAAAA2", "58D0FB3206B6F859"); Addon("addons/Other", "AAAAAAAAAAAAAAA3", "58D0FB3206B6F859");
+    var copy = Addon("copies/topic/Main", "AAAAAAAAAAAAAAA1", "58D0FB3206B6F859");
+    var places = new WorkbenchConfiguration { Executable = "C:/x.exe", AddonDirectories = [Path.Combine(work, "addons")] };
+    Check(WorkbenchClosing.WorkFolders(places, main).Select(Path.GetFileName).SequenceEqual(["Main", "Library"]), "a project's own folder and its dependencies count as its work");
+    Check(WorkbenchClosing.WorkFolders(places, copy).Select(Path.GetFileName).SequenceEqual(["Main", "topic"]), "copies beside a copied project count as its work");
+    Check(WorkbenchClosing.NewestFile([Path.Combine(work, "addons")], DateTime.UtcNow.AddMinutes(-5)) != default && WorkbenchClosing.NewestFile([Path.Combine(work, "addons")], DateTime.UtcNow.AddMinutes(5)) == default, "recent file change found");
     // A small program: one code section with lea rdx,"nothrow" and the switch, and one data section with the text.
     var program = new byte[0x600];
     void Put(int at, params byte[] bytes) => bytes.CopyTo(program, at);
