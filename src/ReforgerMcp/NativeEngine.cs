@@ -203,7 +203,8 @@ public sealed class NativeEngine : IAsyncDisposable, IDisposable
         if (operation is "function" or "references" && (!System.Text.RegularExpressions.Regex.IsMatch(address,"\\A(?:0x)?[0-9a-fA-F]{1,16}\\z")
             || operation == "function" && !new[] { "overview", "code", "context", "callers", "callees", "instructions", "types" }.Contains(section)))
             throw new McpException("Use a hexadecimal address and a documented function section.");
-        if (!await execution.WaitAsync(0,ct)) throw new McpException("Analysis engine is busy. Check engine_job for preparation progress, or wait for the current query to finish.");
+        // Queries queue behind each other, but not behind a preparation that can take many minutes.
+        if (!await execution.WaitAsync(jobs.Values.Any(j => j.Info.State is "queued" or "running") ? TimeSpan.Zero : TimeSpan.FromSeconds(60),ct)) throw new McpException("Analysis engine is busy. Check engine_job for preparation progress, or wait for the current query to finish.");
         try
         {
             var identity = await Identity(target,ct);

@@ -1,0 +1,19 @@
+using System.Text.RegularExpressions;
+
+namespace ReforgerMcp;
+
+// Arguments that keep a named instance's server and clients apart from other editors'.
+// The stock plugins append their "parameters" setting last, and the engine uses the last value of a repeated option.
+internal static partial class GameIsolation
+{
+    internal const string Marker = "reforgerMcp";
+    [GeneratedRegex("\\s*-reforgerMcp \\S+ -profile \"[^\"]*\"(?: -(?:addr|client) 127\\.0\\.0\\.1:[0-9]+)?")] private static partial Regex Managed();
+
+    internal static string Apply(string parameters, ManagedInstance instance, string profile, string? option, int port)
+    {
+        var added = $"-{Marker} {instance.Name} -profile \"{Path.Combine(instance.Directory, profile).Replace('\\', '/')}\"" +
+            (option is null ? "" : $" -{option} 127.0.0.1:{port}");
+        var own = Managed().Replace(parameters, "").Trim();
+        return own.Length == 0 ? added : own + " " + added;
+    }
+}

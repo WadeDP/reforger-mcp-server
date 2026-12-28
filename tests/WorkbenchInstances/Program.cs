@@ -1,0 +1,201 @@
+using System.Diagnostics;
+using System.Text;
+using Microsoft.Win32;
+using ReforgerMcp;
+
+// This executable stands in for Workbench: the test process is the main editor,
+// and copies started with --idle are the named instances.
+if (args is ["--idle"]) { Thread.Sleep(TimeSpan.FromSeconds(60)); return; }
+
+var count = 0;
+void Check(bool condition, string name) { if (!condition) throw new Exception("FAIL " + name); count++; Console.WriteLine("PASS " + name); }
+void Reject<T>(Action action, string expected, string name) where T : Exception
+{
+    try { action(); }
+    catch (T ex) { Check(ex.Message.Contains(expected, StringComparison.OrdinalIgnoreCase), name + " (" + ex.Message + ")"); return; }
+    throw new Exception("FAIL expected rejection: " + name);
+}
+
+var root = Path.Combine(Path.GetTempPath(), "workbench-instances-" + Guid.NewGuid().ToString("N"));
+var started = new List<Process>();
+var registryPath = @"Software\ReforgerMcpTests\" + Guid.NewGuid().ToString("N");
+try
+{
+    // Settings file.
+    Check(WorkbenchInstanceFiles.Quote("a\"b\\c") == "\"a\\\"b\\\\c\"", "quotes and backslashes escaped");
+    Check(WorkbenchInstanceFiles.Quote("@ByteArray(\0\x01" + "3\u00ffG)") == "\"@ByteArray(\\x0\\x1\\x33\\xffG)\"", "hex escapes do not swallow following digits");
+    Check(WorkbenchInstanceFiles.EscapeKey("World Editor") == "World%20Editor", "section name escaped");
+    var settings = WorkbenchInstanceFiles.WithNetApi("[General]\nQtVersion=1\n\n[Workbench]\r\nNetAPI_Enabled=0\nNetAPI_Port=5776\nLSP_Enabled=1\nother=x\n\n[World%20Editor]\nNetAPI_Port=1\n", 5801);
+    Check(settings == "[General]\nQtVersion=1\n\n[Workbench]\nNetAPI_Enabled=1\nNetAPI_Port=5801\nLSP_Enabled=0\nother=x\n\n[World%20Editor]\nNetAPI_Port=1\n", "only the Workbench section's endpoint changes");
+    Check(WorkbenchInstanceFiles.WithNetApi(settings, 5801) == settings, "endpoint update is idempotent");
+    Check(WorkbenchInstanceFiles.WithNetApi("", 5801) == "[Workbench]\nNetAPI_Enabled=1\nNetAPI_Port=5801\n", "settings created when absent");
+    using (var key = Registry.CurrentUser.CreateSubKey(registryPath))
+    {
+        key.SetValue("QtVersion", "6.8.3");
+        key.SetValue("lastSessionFilePath", "old");
+        using var editor = key.CreateSubKey(@"World Editor\Tools");
+        editor.SetValue("size", 7, RegistryValueKind.DWord);
+        editor.SetValue("list", new[] { "a,b", "c" });
+        editor.SetValue("state", Encoding.Unicode.GetBytes("@ByteArray(\0a)"), RegistryValueKind.Binary);
+        using var recent = key.CreateSubKey(@"World Editor\RecentFiles");
+        recent.SetValue("file0", "x");
+        Check(WorkbenchInstanceFiles.ImportSettings(key) ==
+            "[General]\nQtVersion=\"6.8.3\"\n\n[World%20Editor]\nTools\\size=7\nTools\\list=\"a,b\", \"c\"\nTools\\state=\"@ByteArray(\\x0\\x61)\"\n",
+            "registry settings converted without session history");
+    }
+
+    // Profile scripts.
+    var shared = Path.Combine(root, "shared");
+    var profile = Path.Combine(root, "profile");
+    void Write(string relative, string text)
+    {
+        var path = Path.Combine(shared, "scripts", relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text);
+    }
+    string Copied(string relative) => Path.Combine(profile, "scripts", relative);
+    Write("Game/A.c", "a1"); Write("Game/B.c", "b"); Write("WorkbenchGame/ReforgerMcp/RST_Runtime.c", "old adapter");
+    WorkbenchInstanceFiles.CopyScripts(shared, profile);
+    File.WriteAllText(Copied("Game/Own.c"), "own");
+    Write("Game/A.c", "a2"); File.Delete(Path.Combine(shared, "scripts", "Game", "B.c"));
+    WorkbenchInstanceFiles.CopyScripts(shared, profile);
+    Check(File.ReadAllText(Copied("Game/A.c")) == "a2" && !File.Exists(Copied("Game/B.c")), "profile scripts mirrored");
+    Check(File.Exists(Copied("Game/Own.c")), "instance's own scripts preserved");
+    Check(!File.Exists(Copied("WorkbenchGame/ReforgerMcp/RST_Runtime.c")), "another build's adapter not copied");
+    RuntimeAdapter.Install(profile);
+    WorkbenchInstanceFiles.CopyScripts(shared, profile);
+    Check(RuntimeAdapter.Hash(RuntimeAdapter.PathIn(profile)) == RuntimeAdapter.InstalledHash, "installed adapter survives a script refresh");
+
+    // Launch arguments.
+    var addons = Directory.CreateDirectory(Path.Combine(root, "addons one")).FullName;
+    var configuration = new Configuration
+    {
+        DataDirectory = Path.Combine(root, "data"),
+        LocalHttp = new() { Port = 5791, TokenFile = "unused" },
+        LogDirectories = new() { ["workbench"] = Path.Combine(root, "logs") },
+        Workbench = new() { Executable = Environment.ProcessPath!, RuntimePort = 5790, AddonDirectories = [addons] }
+    };
+    var sample = new ManagedInstance("a", 1, default, 5800, "C:/a.gproj", [], "C:/i", default);
+    Check(Workbench.StartInfo(configuration.Workbench, "C:/a.gproj", ["X"]).ArgumentList.SequenceEqual(
+        ["-gproj", "C:/a.gproj", "-scriptAuthorizeAll", "-addons", "X", "-addonsDir", addons]), "shared launch arguments unchanged");
+    var search = new WorkbenchConfiguration { Executable = "C:/w.exe", AddonDirectories = ["C:/mods", "D:/game/addons"] };
+    Check(Workbench.AddonSearch(search, "C:/copies/topic/MyAddon/addon.gproj").SequenceEqual(["C:/copies/topic", "C:/mods", "D:/game/addons"]) &&
+        Workbench.AddonSearch(search, "c:/MODS/MyAddon/addon.gproj").Length == 2 && Workbench.AddonSearch(search, "C:/mods/group/MyAddon/addon.gproj").Length == 2 &&
+        Workbench.AddonSearch(search, "C:/mods2/MyAddon/addon.gproj")[0] == "C:/mods2", "folder of a working copy is searched before the originals");
+    var isolated = Workbench.StartInfo(configuration.Workbench, "C:/a.gproj", [], sample);
+    Check(isolated.FileName == Environment.ProcessPath && isolated.ArgumentList.Skip(5).SequenceEqual(
+        ["-forcesettings", sample.SettingsFile, "-profile", "C:/i"]), "instance launches the executable directly with private settings and profile");
+
+    // Names and ports.
+    foreach (var bad in new[] { "", "A", "../x", "-a", "a b", "a\n", new string('a', 33) })
+        Reject<ArgumentException>(() => WorkbenchInstances.ValidateName(bad), "instance must be", "name rejected");
+    Check(WorkbenchInstances.SelectPort(5790, new HashSet<int> { 5790, 5791 }, "NET API") == 5792, "reserved ports skipped");
+    Reject<InvalidOperationException>(() => WorkbenchInstances.SelectPort(5790, Enumerable.Range(5790, 100).ToHashSet(), "NET API"), "No free", "port exhaustion reported");
+
+    // Waiting for log events.
+    var waitRoot = Path.Combine(root, "wait-logs");
+    var waitFile = Path.Combine(Directory.CreateDirectory(Path.Combine(waitRoot, "logs_2026-12-28_10-00-00")).FullName, "console.log");
+    void Append(string text) => File.AppendAllText(waitFile, text);
+    Append("first\n12:00:00.000 SCRIPT (E): old error\n12:00:00.001 SCRIPT : unfinished");
+    var waitLogs = new ConsoleLogs(new Configuration { DataDirectory = root, LogDirectories = new() { ["wait"] = waitRoot } });
+    Task<System.Text.Json.Nodes.JsonObject> Wait(string? query, int? startLine = null, bool stop = true, int seconds = 5, bool regex = false) =>
+        waitLogs.Wait("wait", null, query, regex, null, startLine, stop, TimeSpan.FromSeconds(seconds), CancellationToken.None);
+    var follower = new LogFollower(waitFile);
+    Check(follower.NextLine == 3 && follower.Drain().Count == 0, "follower starts after the last complete line");
+    Append(" now done\n    continuation\n");
+    var drained = follower.Drain();
+    Check(drained.Count == 2 && drained[0] is { Line: 3, Category: "SCRIPT" } && drained[0].Text.EndsWith("unfinished now done") && drained[1] is { Line: 4, Category: "SCRIPT" } && follower.NextLine == 5, "split line returned once and whole");
+    var past = await Wait("OLD ERROR", 1);
+    Check(past["state"]!.ToString() == "matched" && past["lines"]![0]!.ToString() == "2: 12:00:00.000 SCRIPT (E): old error" && past["nextLine"]!.GetValue<int>() == 5, "startLine finds a line written before the wait");
+    var live = Wait("ready=\\d+", regex: true);
+    await Task.Delay(300);
+    Check(!live.IsCompleted, "old lines do not end a new wait");
+    Append("12:00:01.000 DEFAULT : ready=12\n");
+    var appended = Stopwatch.StartNew();
+    Check((await live)["lines"]![0]!.ToString().StartsWith("5: ") && appended.ElapsedMilliseconds < 1500, "new matching line ends the wait");
+    var failing = Wait("never");
+    await Task.Delay(200);
+    Append("12:00:02.000 SCRIPT (E): Virtual Machine Exception\n12:00:02.001 RESOURCES (E): unrelated\n");
+    var failure = await failing;
+    Check(failure["state"]!.ToString() == "script_error" && failure["scriptErrors"]!.AsArray().Count == 1, "script error ends the wait, other errors do not count");
+    Check((await Wait("never", 1, stop: false, seconds: 1))["state"]!.ToString() == "timeout", "timeout is reported");
+    try { await Wait("x", 99); Check(false, "startLine past the end rejected"); } catch (ArgumentException) { Check(true, "startLine past the end rejected"); }
+    var crash = Enumerable.Range(0, 3).SelectMany(i => new LogEvent[] { new(10 + i * 4, "SCRIPT", "error", "12:00:0" + i + ".000 SCRIPT (E): Virtual Machine Exception"),
+        new(11 + i * 4, "SCRIPT", "error", ""), new(12 + i * 4, "SCRIPT", "error", "Reason: NULL"), new(13 + i * 4, "SCRIPT", "error", "Function: 'F'") });
+    Check(LogEvent.ScriptErrors(crash) is { Count: 1 } once && once[0]!.ToString() == "10 (x3): Virtual Machine Exception | Reason: NULL | Function: 'F'", "repeated crash reported once with its count");
+    LogEvent[] build = [new(1, "SCRIPT", "", "x SCRIPT : Compiling Game scripts"), new(2, "SCRIPT", "error", "Bad type"), new(3, "SCRIPT", "error", "Can't compile \"Game\" script module!"), new(4, "PROFILING", "", "Compiling Game scripts took: 9 ms")];
+    Check(ConsoleLogs.FailedCompilation(build) is ["2: Bad type", _] && ConsoleLogs.FailedCompilation([.. build, new(5, "SCRIPT", "", "Compiling Game scripts")]) is null && ConsoleLogs.FailedCompilation(build[..2]) is null, "failed compilation reported until the next one starts");
+    File.WriteAllText(waitFile, "short\n");
+    try { follower.Drain(); Check(false, "replaced log rejected"); } catch (InvalidOperationException) { Check(true, "replaced log rejected"); }
+
+    // Addressing.
+    var instances = new WorkbenchInstances(configuration);
+    ManagedInstance Launch(WorkbenchInstances owner, string name, string project) => owner.Launch(name, project, [], _ =>
+    {
+        var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--idle") { UseShellExecute = false })!;
+        started.Add(Process.GetProcessById(process.Id));
+        return process;
+    });
+    var own = instances.Resolve(null);
+    Check(own.ProcessId == Environment.ProcessId && own.Managed is null && own.Configuration.Workbench!.RuntimePort == 5790, "single editor needs no processId and keeps the configured port");
+    var a = Launch(instances, "a", "C:/a.gproj");
+    var b = Launch(instances, "b", "C:/b.gproj");
+    Check(new[] { a.Port, b.Port }.Distinct().Count() == 2 && a.Port > 5791 && b.Port > 5791, "each instance gets its own port, avoiding the main editor and the MCP server");
+    // Windows cannot read the module of a process that started milliseconds ago.
+    for (var wait = Stopwatch.StartNew(); instances.Live().Length < 3 && wait.ElapsedMilliseconds < 5000;) await Task.Delay(20);
+    Check(instances.Live().Length == 3, "main editor and both instances observed");
+    Reject<InvalidOperationException>(() => instances.Resolve(null), "instance 'b'", "ambiguous selection rejected with candidates");
+    Reject<InvalidOperationException>(() => instances.Resolve(int.MaxValue), "No controllable", "unknown process rejected");
+    Reject<InvalidOperationException>(() => Launch(instances, "a", "C:/c.gproj"), "already running", "running name rejected");
+    Reject<InvalidOperationException>(() => Launch(instances, "c", "c:/A.gproj"), "already has this project", "same project rejected");
+    var contextA = instances.Resolve(a.ProcessId);
+    var contextB = instances.Resolve(b.ProcessId);
+    Check(contextA.Configuration.Workbench is { } wa && wa.RuntimePort == a.Port && wa.ProcessId == a.ProcessId &&
+        contextB.Configuration.Workbench!.RuntimePort == b.Port, "calls bind to the instance's own process and port");
+    Check(!ReferenceEquals(contextA.Session, contextB.Session) && ReferenceEquals(contextA, instances.Resolve(a.ProcessId)), "state is per process and stable");
+    Check(contextA.Configuration.LogDirectories.Single().Value == a.LogDirectory && own.Configuration.LogDirectories.ContainsKey("workbench"), "reload diagnostics read the instance's own logs");
+    Check(ReferenceEquals(instances.ForId(WorkbenchInstances.NewId(b.ProcessId)), contextB), "ID-only calls route to their editor");
+    Reject<ArgumentException>(() => instances.ForId(Guid.NewGuid().ToString("N")), "Unknown or expired ID", "foreign ID rejected");
+    Directory.CreateDirectory(Path.Combine(a.LogDirectory, "logs_2026-01-01_00-00-00"));
+    File.WriteAllText(Path.Combine(a.LogDirectory, "logs_2026-01-01_00-00-00", "console.log"), "hello from a\n");
+    var logs = new ConsoleLogs(configuration, instances);
+    Check(logs.Read(a.LogSource, null, "session", 0, null, null, null, false, 1, 10, null, default).Entries[0].Text == "hello from a", "instance log readable by label");
+
+    // Game servers and clients.
+    Check(a.GamePort >= 2101 && b.GamePort >= 2101 && a.GamePort != b.GamePort, "instances have separate game server ports");
+    var server = GameIsolation.Apply("-scrDefine X -addr 0.0.0.0:2001", a, "server", "addr", a.GamePort);
+    Check(server.StartsWith("-scrDefine X ") && server.EndsWith($" -addr 127.0.0.1:{a.GamePort}") && server.Contains($"-profile \"{a.Directory.Replace('\\', '/')}/server\""), "server keeps own parameters and gets the instance port and profile last");
+    Check(GameIsolation.Apply(server, a, "server", "addr", 2199) == server.Replace($":{a.GamePort}", ":2199"), "reapplying replaces only the managed part");
+    Check(GameIsolation.Apply(GameIsolation.Apply("", a, "client1", "client", 2101), a, "client1", null, 0).IndexOf("-client", StringComparison.Ordinal) < 0, "address removed when it does not apply");
+    string[] client = ["game.exe", "-client", "-rpl-reconnect", "-profile", "PeerPlugin1", "-reforgerMcp", "a", "-profile", "C:/i/client1", "-client", "127.0.0.1:2105"];
+    Check(GameProcesses.Role("ArmaReforgerSteamDiag", client) == "client" && GameProcesses.TargetPort(client) == 2105 && GameProcesses.TargetPort(["x", "-client", "-nofocus"]) == 2001, "client target port from last option, stock default otherwise");
+    Check(MultiplayerProcess.LogRoot(client) == Path.Combine("C:/i/client1", "logs"), "client log directory from last profile");
+    Check(GameProcesses.Role("ArmaReforgerServerDiag", ["x", "-server", "w.ent"]) == "server" && !GameProcesses.IsGame("ArmaReforgerWorkbenchSteamDiag") && !GameProcesses.IsGame("ArmaReforger_BE"), "servers classified, editors and launchers excluded");
+    using (var socket = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)))
+        Check(GameProcesses.UdpPorts()[Environment.ProcessId].Contains(((System.Net.IPEndPoint)socket.Client.LocalEndPoint!).Port), "UDP port owner observed");
+    Directory.CreateDirectory(Path.Combine(a.Directory, "client1", "logs"));
+    Check(instances.LogSources().ContainsKey("instance-a/client1") && !instances.LogSources().ContainsKey("instance-a/profile"), "client logs listed with their instance");
+
+    // Recovery.
+    var restarted = new WorkbenchInstances(configuration);
+    Check(restarted.Resolve(b.ProcessId) is { Managed.Name: "b" } recovered && recovered.Configuration.Workbench!.RuntimePort == b.Port, "server restart keeps instance identity and port");
+    started[0].Kill(); started[0].WaitForExit();
+    Reject<InvalidOperationException>(() => instances.Resolve(a.ProcessId), "No controllable", "closed editor is not replaced by another");
+    Check(ReferenceEquals(instances.ForId(WorkbenchInstances.NewId(a.ProcessId)), contextA), "results of a closed editor stay pollable");
+    var again = Launch(instances, "a", "C:/a.gproj");
+    Check(again.ProcessId != a.ProcessId && again.Directory == a.Directory, "closed instance can be reopened by name");
+    Reject<InvalidOperationException>(() => new Workbench(configuration, instances).OpenProject(Project(), default), "instance=<name>", "shared launch still refuses and points to named instances");
+    Console.WriteLine($"Passed {count} instance checks.");
+}
+finally
+{
+    foreach (var process in started) { try { process.Kill(); } catch (InvalidOperationException) { } process.Dispose(); }
+    Registry.CurrentUser.DeleteSubKeyTree(registryPath, false);
+    if (Directory.Exists(root)) Directory.Delete(root, true);
+}
+
+string Project()
+{
+    var path = Path.Combine(root, "p.gproj");
+    File.WriteAllText(path, "");
+    return path;
+}

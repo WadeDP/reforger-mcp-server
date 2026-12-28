@@ -8,19 +8,47 @@ using System.Text.RegularExpressions;
 namespace ReforgerMcp;
 
 // One reader for explicitly configured editor and independent client profiles.
-public sealed partial class ConsoleLogs(Configuration config)
+public sealed partial class ConsoleLogs(Configuration config, WorkbenchInstances? instances = null)
 {
     const long MaxFileBytes = 256L * 1024 * 1024;
     static readonly Regex SessionName = new(@"^logs_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", RegexOptions.CultureInvariant);
-    static readonly Regex Prefix = new(@"^(?<time>\d{2}:\d{2}:\d{2}\.\d{3})\s+(?<category>[A-Z_0-9]{1,32})\s*(?:\((?<severity>[EWF])\))?\s*:\s*(?<message>.*)$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    internal static readonly Regex Prefix = new(@"^(?<time>\d{2}:\d{2}:\d{2}\.\d{3})\s+(?<category>[A-Z_0-9]{1,32})\s*(?:\((?<severity>[EWF])\))?\s*:\s*(?<message>.*)$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
-    string Root(string source) => config.LogDirectories.TryGetValue(source, out var root)
-        ? root : throw new ArgumentException("Unknown log source. Configured sources: " + string.Join(", ", config.LogDirectories.Keys));
+    // Configured labels plus one label per named Workbench instance.
+    IEnumerable<KeyValuePair<string, string>> Sources() => instances is null ? config.LogDirectories
+        : config.LogDirectories.Concat(instances.LogSources());
+
+    string Root(string source) => Sources().FirstOrDefault(p => p.Key == source).Value
+        ?? throw new ArgumentException("Unknown log source. Available sources: " + string.Join(", ", Sources().Select(p => p.Key)));
+
+    internal string[] Labels() => Sources().Where(p => Directory.Exists(p.Value)).Select(p => p.Key).ToArray();
+
+    internal string Source(string? source, int? processId)
+    {
+        if ((source is null) == (processId is null)) throw new ArgumentException("Supply either source or processId.");
+        if (source is not null) return source;
+        using var process = Process.GetProcessById(processId!.Value);
+        if (GameProcesses.IsGame(process.ProcessName)) return GameProcesses.LogSourcePrefix + processId;
+        return WorkbenchSource(process) ?? throw new InvalidOperationException($"PID {processId} is not a running Workbench, server or client with a known log. Use a source label from log_sessions.");
+    }
+
+    // The label whose newest session this Workbench holds open; never inferred from its name or age.
+    internal string? WorkbenchSource(Process process)
+    {
+        try
+        {
+            if (instances?.Managed(process.Id, process.StartTime.ToUniversalTime().Ticks) is { } instance) return instance.LogSource;
+            return config.LogDirectories.FirstOrDefault(p => Directory.Exists(p.Value) &&
+                Directory.GetDirectories(p.Value).Where(d => SessionName.IsMatch(Path.GetFileName(d))).Max(StringComparer.Ordinal) is { } newest &&
+                Path.Combine(newest, "console.log") is var file && File.Exists(file) && OwnedBy(file, process)).Key;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { return null; }
+    }
 
     public object Sessions(string? source, int limit)
     {
         if (limit is < 1 or > 20) throw new ArgumentException("limit must be 1-20.");
-        if (source is null) return new { sources = config.LogDirectories.Select(p => new { source = p.Key, directory = p.Value, available = Directory.Exists(p.Value) }).ToArray() };
+        if (source is null) return new { sources = Sources().Select(p => new { source = p.Key, directory = p.Value, available = Directory.Exists(p.Value) }).ToArray() };
         var directories = Directory.GetDirectories(Root(source)).Where(p => SessionName.IsMatch(Path.GetFileName(p)))
             .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).ToArray();
         return new { source, sessions = directories.Take(limit).Select(p =>
@@ -43,8 +71,9 @@ public sealed partial class ConsoleLogs(Configuration config)
         if (category?.Length > 32 || query?.Length > 512) throw new ArgumentException("category/query too long (32/512 characters).");
         if (regex && string.IsNullOrEmpty(query)) throw new ArgumentException("regex requires query.");
         if (revision is not null && session is null) throw new ArgumentException("Pass the returned session with revision.");
-        var root = Root(source);
-        session ??= Directory.GetDirectories(root).Select(Path.GetFileName).Where(p => p is not null && SessionName.IsMatch(p))
+        var game = GameProcesses.Log(source);
+        var root = game?.Directory ?? Root(source);
+        session ??= game?.Session ?? Directory.GetDirectories(root).Select(Path.GetFileName).Where(p => p is not null && SessionName.IsMatch(p))
             .OrderDescending(StringComparer.Ordinal).FirstOrDefault() ?? throw new InvalidOperationException("No log sessions available.");
         if (!SessionName.IsMatch(session)) throw new ArgumentException("session must be a logs_YYYY-MM-DD_HH-MM-SS folder name.");
         var path = Path.Combine(root, session, "console.log");

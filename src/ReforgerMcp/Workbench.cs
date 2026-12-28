@@ -4,8 +4,9 @@ using System.ComponentModel;
 namespace ReforgerMcp;
 
 // Direct process lifecycle only. Window metadata is not an editor protocol.
-public sealed class Workbench(Configuration configuration) : IDisposable
+public sealed class Workbench(Configuration configuration, WorkbenchInstances? managedInstances = null) : IDisposable
 {
+    private readonly WorkbenchInstances named = managedInstances ?? new(configuration);
     private readonly object gate = new();
     private Process? launched;
     private string? requestedProject;
@@ -49,7 +50,7 @@ public sealed class Workbench(Configuration configuration) : IDisposable
         }
     }
 
-    public object OpenProject(string projectPath, CancellationToken cancellationToken, string[]? addons = null)
+    public object OpenProject(string projectPath, CancellationToken cancellationToken, string[]? addons = null, string? instance = null)
     {
         lock (gate)
         {
@@ -63,39 +64,26 @@ public sealed class Workbench(Configuration configuration) : IDisposable
             var missing = MissingInputs(config);
             if (missing.Length > 0) throw new InvalidOperationException("Missing configured Workbench inputs: " + string.Join(", ", missing));
 
+            if (instance is not null) WorkbenchInstances.ValidateName(instance);
+
             // Shared across server processes in this Windows session. No lock is held across an await.
             using var launchMutex = new Mutex(false, @"Local\ReforgerMcp.Workbench.Launch");
             var acquired = false;
             try
             {
-                try { acquired = launchMutex.WaitOne(0); }
+                try { acquired = launchMutex.WaitOne(instance is null ? 0 : 5000); }
                 catch (AbandonedMutexException) { acquired = true; }
                 if (!acquired) throw new InvalidOperationException("Workbench launch is busy. Inspect workbench_status before another request.");
                 cancellationToken.ThrowIfCancellationRequested();
+                if (instance is not null) return OpenInstance(config, instance, projectPath, selectedAddons, cancellationToken);
                 var instances = Observe(config);
                 if (instances.Length > 0)
                     throw new InvalidOperationException("Workbench is already running or could not be inspected (PIDs: " +
                         string.Join(", ", instances.Select(p => p.ProcessId)) +
-                        "). No project was opened or switched. Inspect workbench_status and close the existing editor explicitly before launching.");
+                        "). No project was opened or switched. Pass instance=<name> to open this project in a separate editor beside them, " +
+                        "or close the existing editor explicitly before launching.");
 
-                var start = new ProcessStartInfo(config.Executable)
-                {
-                    UseShellExecute = false,
-                    WorkingDirectory = Path.GetDirectoryName(config.Executable)!
-                };
-                start.ArgumentList.Add("-gproj");
-                start.ArgumentList.Add(projectPath);
-                start.ArgumentList.Add("-scriptAuthorizeAll");
-                if (selectedAddons.Length > 0)
-                {
-                    start.ArgumentList.Add("-addons");
-                    start.ArgumentList.Add(string.Join(",", selectedAddons));
-                }
-                if (config.AddonDirectories.Length > 0)
-                {
-                    start.ArgumentList.Add("-addonsDir");
-                    start.ArgumentList.Add(string.Join(",", config.AddonDirectories));
-                }
+                var start = StartInfo(config, projectPath, selectedAddons);
                 cancellationToken.ThrowIfCancellationRequested();
                 // Once Start is called, never retry or cancel/kill the editor because a client disconnected.
                 var process = Process.Start(start) ?? throw new InvalidOperationException("Process.Start returned no process. Inspect workbench_status before retrying.");
@@ -114,6 +102,72 @@ public sealed class Workbench(Configuration configuration) : IDisposable
             }
             finally { if (acquired) launchMutex.ReleaseMutex(); }
         }
+    }
+
+    // The executable is started directly, since Steam may not start a second copy of a running app.
+    internal static ProcessStartInfo StartInfo(WorkbenchConfiguration config, string projectPath, string[] addons, ManagedInstance? instance = null)
+    {
+        var start = new ProcessStartInfo(config.Executable)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(config.Executable)!
+        };
+        start.ArgumentList.Add("-gproj");
+        start.ArgumentList.Add(projectPath);
+        start.ArgumentList.Add("-scriptAuthorizeAll");
+        if (addons.Length > 0)
+        {
+            start.ArgumentList.Add("-addons");
+            start.ArgumentList.Add(string.Join(",", addons));
+        }
+        var directories = AddonSearch(config, projectPath);
+        if (directories.Length > 0)
+        {
+            start.ArgumentList.Add("-addonsDir");
+            start.ArgumentList.Add(string.Join(",", directories));
+        }
+        if (instance is not null)
+        {
+            // -forcesettings replaces the registry settings with this INI file, for reads and writes,
+            // so instances neither share a NET API port nor overwrite the main editor's preferences.
+            start.ArgumentList.Add("-forcesettings");
+            start.ArgumentList.Add(instance.SettingsFile);
+            start.ArgumentList.Add("-profile");
+            start.ArgumentList.Add(instance.Directory);
+        }
+        return start;
+    }
+
+    // A project outside the configured folders is a working copy. Its neighbors, such as a copy of the addon that a
+    // test project depends on, must win over the originals with the same GUID.
+    internal static string[] AddonSearch(WorkbenchConfiguration config, string projectPath)
+    {
+        static string Full(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (config.AddonDirectories.Length == 0 || Path.GetDirectoryName(Path.GetDirectoryName(Full(projectPath))) is not { } folder) return config.AddonDirectories;
+        return config.AddonDirectories.Any(d => (folder + Path.DirectorySeparatorChar).StartsWith(Full(d) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            ? config.AddonDirectories : [folder.Replace('\\', '/'), .. config.AddonDirectories];
+    }
+
+    private object OpenInstance(WorkbenchConfiguration config, string name, string projectPath, string[] addons, CancellationToken cancellationToken)
+    {
+        string[] arguments = [];
+        var record = named.Launch(name, projectPath, addons, instance =>
+        {
+            WorkbenchInstanceFiles.Prepare(instance, config.SharedProfileDirectory);
+            var start = StartInfo(config, projectPath, addons, instance);
+            arguments = start.ArgumentList.ToArray();
+            cancellationToken.ThrowIfCancellationRequested();
+            // Once Start is called, never retry or cancel/kill the editor because a client disconnected.
+            return Process.Start(start) ?? throw new InvalidOperationException("Process.Start returned no process. Inspect workbench_status before retrying.");
+        });
+        return new
+        {
+            state = "started", instance = record.Name, processId = record.ProcessId, runtimePort = record.Port, gamePort = record.GamePort,
+            requestedProject = record.ProjectPath, launchedAt = record.LaunchedAt, executable = config.Executable, arguments,
+            profileDirectory = record.ProfileDirectory, logSource = record.LogSource, projectReadiness = "unverified",
+            message = "A separate editor was started; project initialization may still fail or display a dialog. Pass this processId to every " +
+                "later Workbench call. Call workbench_runtime_setup(action=\"wait\", processId) once to know when it is ready. Do not replay a launch after an uncertain response."
+        };
     }
 
     internal static string[] ValidateAddons(string[]? addons)
@@ -145,7 +199,7 @@ public sealed class Workbench(Configuration configuration) : IDisposable
         }
     }
 
-    private static WorkbenchInstance[] Observe(WorkbenchConfiguration config)
+    private WorkbenchInstance[] Observe(WorkbenchConfiguration config)
     {
         var result = new List<WorkbenchInstance>();
         var configuredName = Path.GetFileNameWithoutExtension(config.Executable);
@@ -162,7 +216,8 @@ public sealed class Workbench(Configuration configuration) : IDisposable
                     try
                     {
                         result.Add(new(process.Id, process.MainModule?.FileName, process.MainWindowTitle,
-                            process.Responding, null));
+                            process.Responding, null)
+                        { Instance = Describe(process, config) });
                     }
                     catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
                     {
@@ -175,10 +230,19 @@ public sealed class Workbench(Configuration configuration) : IDisposable
         return result.OrderBy(p => p.ProcessId).ToArray();
     }
 
+    private object Describe(Process process, WorkbenchConfiguration config) =>
+        named.Managed(process.Id, process.StartTime.ToUniversalTime().Ticks) is { } instance
+            ? new { managed = true, name = (string?)instance.Name, project = (string?)instance.ProjectPath, runtimePort = (int?)instance.Port, logSource = (string?)instance.LogSource }
+            : new { managed = false, name = (string?)null, project = (string?)null, runtimePort = config.RuntimePort, logSource = (string?)null };
+
     public void Dispose()
     {
         lock (gate) { launched?.Dispose(); launched = null; }
     }
 }
 
-public sealed record WorkbenchInstance(int ProcessId, string? Executable, string? WindowTitle, bool? Responding, string? ObservationError);
+public sealed record WorkbenchInstance(int ProcessId, string? Executable, string? WindowTitle, bool? Responding, string? ObservationError)
+{
+    // Launch record of a named instance; other editors use the configured shared profile and port.
+    public object? Instance { get; init; }
+}

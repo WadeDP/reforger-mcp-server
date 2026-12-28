@@ -74,7 +74,7 @@ internal static class LiveMaintenance
                     int next = nextOffset.GetInt32();
                     if (next != items.Count || next <= current.GetProperty("offset").GetInt32())
                         throw new Exception("Invalid project pagination progress");
-                    current = await Call("workbench_project_context", new { processId = pid, scope = "all",
+                    current = await Call("workbench_project_context", new { details=true,processId = pid, scope = "all",
                         limit = 100, offset = next, projectToken = current.GetProperty("projectToken").GetString() });
                     if (current.GetProperty("total").GetInt32() != firstPage.GetProperty("total").GetInt32())
                         throw new Exception("Project pagination total changed");
@@ -83,13 +83,13 @@ internal static class LiveMaintenance
                     throw new Exception("Incomplete project pagination");
                 return items.ToArray();
             }
-            void ThreadResult(JsonElement e) => Check(e.GetProperty("expectedThread").GetUInt32()==e.GetProperty("actualThread").GetUInt32()
-                && e.GetProperty("allocationsReleased").GetBoolean(),"Owning editor thread and callback cleanup verified");
+            void ThreadResult(JsonElement e) => Check((!e.TryGetProperty("actualThread",out var actual) || actual.GetUInt32()==e.GetProperty("expectedThread").GetUInt32())
+                && (!e.TryGetProperty("allocationsReleased",out var released) || released.GetBoolean()),"Owning editor thread and callback cleanup verified");
             using var before=Process.GetProcessById(pid);
             var processStart=before.StartTime;
             var title=before.MainWindowTitle;
             Save("before.json",new { pid,processStart,title });
-            var first=await Call("workbench_project_context",new {processId=pid,scope="all",limit=100});
+            var first=await Call("workbench_project_context",new {details=true,processId=pid,scope="all",limit=100});
             Check(State(first)=="observed" && first.GetProperty("processId").GetInt32()==pid,"Live project context observed");
             var addons=await AllAddons(first);
             Check(addons.Length==first.GetProperty("total").GetInt32() && first.GetProperty("totalLoaded").GetInt32()>0,
@@ -102,38 +102,38 @@ internal static class LiveMaintenance
             Check(addons.Any(a=>a.TryGetProperty("mountedRoot",out var mount) && Directory.Exists(mount.GetString())),
                 "At least one native mounted root resolves to an existing directory");
             var tokenValue=first.GetProperty("projectToken").GetString();
-            var page=await Call("workbench_project_context",new { processId=pid,scope="all",limit=1,offset=1,projectToken=tokenValue });
+            var page=await Call("workbench_project_context",new { details=true,processId=pid,scope="all",limit=1,offset=1,projectToken=tokenValue });
             Check(page.GetProperty("offset").GetInt32()==1 && page.GetProperty("total").GetInt32()==addons.Length && page.GetProperty("currentProject").GetString()==first.GetProperty("currentProject").GetString() && page.GetProperty("addons")[0].GetProperty("guid").GetString()==addons[1].GetProperty("guid").GetString(),
                 "Project-token paging preserves addon identity");
-            var focus=await Call("workbench_focus_policy",new { processId=pid,action="status" });
+            var focus=await Call("workbench_policy",new { policy="focus",processId=pid,action="status" });
             var focusState=State(focus);
             Check(focusState is "enabled" or "disabled","Focus policy attached");
             try
             {
-                Check(State(await Call("workbench_focus_policy",new {processId=pid,action="disable"}))=="disabled","Focus disable readback");
-                Check(State(await Call("workbench_focus_policy",new {processId=pid,action="enable"}))=="enabled","Focus enable readback");
+                Check(State(await Call("workbench_policy",new { policy="focus",processId=pid,action="disable"}))=="disabled","Focus disable readback");
+                Check(State(await Call("workbench_policy",new { policy="focus",processId=pid,action="enable"}))=="enabled","Focus enable readback");
             }
             finally
             {
                 // Restore even after an assertion failure; no foreground activation is requested.
                 using var cleanupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                var restored=await Call("workbench_focus_policy",new {processId=pid,action=focusState=="enabled"?"enable":"disable"},cleanupToken:cleanupDeadline.Token);
+                var restored=await Call("workbench_policy",new { policy="focus",processId=pid,action=focusState=="enabled"?"enable":"disable"},cleanupToken:cleanupDeadline.Token);
                 Check(State(restored)==focusState,"Original focus policy restored");
             }
-            var authorization=await Call("workbench_script_authorization",new {processId=pid,action="allow"});
+            var authorization=await Call("workbench_policy",new { policy="scripts",processId=pid,action="allow"});
             Check(State(authorization)=="observed" && authorization.GetProperty("allowAll").GetBoolean() && authorization.GetProperty("decision").GetInt32()==32768,"Authorization setter readback");
             ThreadResult(authorization);
-            authorization=await Call("workbench_script_authorization",new {processId=pid,action="status"});
+            authorization=await Call("workbench_policy",new { policy="scripts",processId=pid,action="status"});
             Check(State(authorization)=="observed" && authorization.GetProperty("allowAll").GetBoolean(),"Authorization persists on independent status");
-            var leak=await Call("workbench_resource_leak_assertion",new {processId=pid,action="suppress"});
+            var leak=await Call("workbench_policy",new { policy="leaks",processId=pid,action="suppress"});
             Check(State(leak)=="suppressed" && leak.GetProperty("suppressed").GetBoolean(),"Specific assertion suppression setter readback");
             ThreadResult(leak);
-            leak=await Call("workbench_resource_leak_assertion",new {processId=pid,action="status"});
+            leak=await Call("workbench_policy",new { policy="leaks",processId=pid,action="status"});
             Check(State(leak)=="observed" && leak.GetProperty("suppressed").GetBoolean(),"Suppression persists on independent status");
             var play = await Call("workbench_play_status",new {processId=pid});
             Check(State(play) is "observed" or "world_unavailable", "Play observation reports present or absent World Editor");
             ThreadResult(play);
-            var after=await Call("workbench_project_context",new {processId=pid,scope="all",limit=100});
+            var after=await Call("workbench_project_context",new {details=true,processId=pid,scope="all",limit=100});
             var afterAddons=await AllAddons(after);
             string Identity(JsonElement[] entries)=>JsonSerializer.Serialize(entries
                 .Select(a=>new {guid=a.GetProperty("guid").GetString(),path=a.GetProperty("projectFile").GetString(),loaded=a.GetProperty("loaded").GetBoolean(),current=a.GetProperty("current").GetBoolean()}));

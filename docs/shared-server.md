@@ -7,8 +7,10 @@ Do not remove that lock or give each agent a duplicate analysis store.
 
 Use the explicit HTTP mode for a shared local installation. It hosts the same
 official-SDK tool catalogue and singleton capability services as stdio. All
-clients share one configured Workbench setup and data owner. Native operation
-gates continue to reject overlapping mutations. Navigation tokens can become
+clients share one configured Workbench setup and data owner. Each client can open
+[its own editor](workbench.md#several-editors-at-once) with a different project;
+operations in different editors run independently. Native operation gates continue
+to reject overlapping mutations within one editor. Navigation tokens can become
 stale when another client changes the editor or refreshes an inventory; inspect
 again on a stale result. Never replay an uncertain mutation on reconnect.
 

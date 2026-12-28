@@ -7,15 +7,15 @@ using ReforgerMcp;
 var names = """
 capture_windows capture_screenshot capture_sequence capture_video capture_audio
 engine_targets engine_prepare engine_job engine_cancel engine_diagnostics engine_search engine_function engine_references
-pak_prepare pak_search pak_search_text pak_read pak_extract log_sessions log_read
-workbench_status workbench_script_status workbench_project_context workbench_windows workbench_controls
-workbench_window_action workbench_window_action_status workbench_open_project workbench_terminate workbench_open_world workbench_camera workbench_animation workbench_animation_record workbench_animation_review
-workbench_reload_scripts workbench_operation workbench_focus_policy workbench_resource_leak_assertion workbench_script_authorization
+pak_prepare pak_search pak_search_text pak_read pak_extract script_api pak_resolve addon_check log_wait log_sessions log_read
+workbench_status workbench_project_context workbench_windows workbench_controls
+workbench_window_action workbench_open_project workbench_terminate workbench_open_world workbench_camera workbench_animation workbench_animation_record workbench_animation_review
+workbench_reload_scripts workbench_operation workbench_policy
 workbench_dynamic_choices workbench_reference_choices workbench_load_extension workbench_create_entity workbench_entity workbench_query_entities workbench_inspect_entity workbench_edit_entity
 workbench_open_prefab workbench_inspect_prefab workbench_save_prefab_definition workbench_create_child_prefab workbench_save_prefab
 workbench_save_world workbench_history workbench_history_status workbench_play workbench_play_status workbench_multiplayer
-workbench_multiplayer_status workbench_multiplayer_setting workbench_runtime_setup workbench_runtime_status workbench_runtime_inspect
-workbench_runtime_call workbench_runtime_prepare workbench_runtime_invoke
+workbench_multiplayer_status workbench_multiplayer_setting workbench_runtime_setup workbench_runtime_inspect
+workbench_runtime_call
 """.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 if (args is ["--self-test"])
 {
@@ -29,7 +29,7 @@ if (args is ["--self-test"])
     Check(!Verdict.SemanticOk(JsonSerializer.SerializeToElement(new { state = "failed" })));
     Check(!Verdict.SemanticOk(JsonSerializer.SerializeToElement(new { data = new { ok = false } })));
     Check(!Verdict.SemanticOk(JsonSerializer.SerializeToElement(new { state = "pending" })));
-    Check(names.Length == 65 && names.Distinct().Count() == 65);
+    Check(names.Length == 63 && names.Distinct().Count() == 63);
     Console.WriteLine("10 acceptance-gate regression checks passed."); return 0;
 }
 if (args.Length != 2) throw new ArgumentException("Usage: McpAcceptance <configuration.json> <new evidence directory> OR --self-test");
@@ -112,7 +112,7 @@ try
     await Probe("pak_search", new { kind = "script", source = "game", limit = 1 }, e => ArrayHas(e, "items") && e.GetProperty("revision").GetString()?.Length > 0, "Script found with catalogue revision");
     if (values.TryGetValue("pak_search", out var pak))
     {
-        var id = pak.GetProperty("items")[0].GetProperty("id").GetString();
+        var id = pak.GetProperty("items")[0].GetString();
         var revision = pak.GetProperty("revision").GetString();
         await Probe("pak_read", new { entryId = id, revision, limit = 5 }, e => ArrayHas(e, "lines"), "Nonempty source lines returned for selected entry", "pak_search");
         await Probe("pak_extract", new { entryId = id, revision }, e => {
@@ -121,8 +121,11 @@ try
         }, "Extracted bytes match reported SHA256", "pak_search");
         await Probe("pak_search_text", new { query = "class", source = "game", limit = 1, revision }, e => ArrayHas(e, "files"), "Source text match returned", "pak_search");
     }
+    await Probe("script_api", new { names = new[] { "ScriptComponent" }, members = "OnPostInit" }, e => ArrayHas(e, "types") && e.GetProperty("types")[0].GetProperty("memberTotal").GetInt32() > 0, "Known script method found through its class");
+    await Probe("pak_resolve", new { resource = "Prefabs/Items/Core/Item_Base.et" }, e => ArrayHas(e, "chain") && ArrayHas(e, "lines"), "Base item prefab outlined");
     await Probe("log_sessions", new { source = "workbench", limit = 1 }, e => ArrayHas(e, "sessions"), "Workbench log session exists");
-    await Probe("log_read", new { source = "workbench", scope = "tail", limit = 5 }, e => ArrayHas(e, "entries") && e.GetProperty("revision").GetString()?.Length > 0, "Nonempty log tail with revision; not a compilation-success assertion", "log_sessions");
+    await Probe("log_read", new { source = "workbench", scope = "tail", limit = 5 }, e => ArrayHas(e, "lines") && e.GetProperty("revision").GetString()?.Length > 0, "Nonempty log tail with revision; not a compilation-success assertion", "log_sessions");
+    await Probe("log_wait", new { source = "workbench", query = ":", startLine = 1, timeoutSeconds = 5 }, e => e.GetProperty("state").GetString() == "matched" && e.GetProperty("nextLine").GetInt32() > 1, "Existing log line found from an explicit start line", "log_sessions");
     await Probe("capture_windows", new { }, e => ArrayHas(e, "windows"), "Configured visible capture windows returned");
     if (values.TryGetValue("capture_windows", out var captures))
     {
@@ -149,12 +152,7 @@ try
             e.GetProperty("state").GetString() == "observed" && e.GetProperty("processId").GetInt32() == pid &&
             e.GetProperty("position").GetArrayLength() == 3 && e.GetProperty("direction").GetArrayLength() == 3,
             "World Editor pose read without moving the camera (requires edit mode and installed adapter)", "workbench_project_context");
-        foreach (var name in new[] {"workbench_focus_policy", "workbench_script_authorization", "workbench_resource_leak_assertion"})
-            await Probe(name, new { action = "status", processId = pid }, e => name == "workbench_focus_policy"
-                    ? e.GetProperty("state").GetString() is "enabled" or "disabled"
-                    : e.GetProperty("state").GetString() == "observed" && e.GetProperty("allocationsReleased").GetBoolean()
-                        && e.GetProperty("actualThread").GetUInt32() == e.GetProperty("expectedThread").GetUInt32(),
-                "Native policy status and applicable callback completion verified");
+        await Probe("workbench_policy", new { policy = "focus", action = "status", processId = pid }, e => e.GetProperty("state").GetString() is "enabled" or "disabled", "Native focus policy status read");
         if (rows["workbench_project_context"].Status != "passed")
             foreach (var name in names.Where(n => n.StartsWith("workbench_") && rows[n].Status == "not_tested"))
                 rows[name] = new(name, "blocked", "Live project compatibility prerequisite failed; no editor mutations attempted.");

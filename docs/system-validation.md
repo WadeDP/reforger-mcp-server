@@ -36,6 +36,8 @@ Local raw evidence is under `.temp/local/evidence/` and `.temp/artifacts/native-
 
 ## Recorded results â€” 2026-10-13
 
+Queries keep one Ghidra process open on the prepared project and close it three minutes after the last query. The first query pays the startup cost; on 2026-12-28 later ones took 0.1–0.7 seconds instead of 6–14, with identical results. A query for another target, a timeout, a cancellation or a crash replaces the process. Parallel queries queue.
+
 Environment: Windows, Ryzen 7 9800X3D, approximately 32 GB RAM, .NET SDK 10.0.400, Ghidra 12.1.4, Temurin JDK 21.0.12.1+1. Preparation used two analysis CPUs and a 4,096 MB Java heap ceiling. The deadline was 1,800 seconds for analysis plus a 180-second process/save allowance; queries have a 120-second process deadline and individual decompilations a 30-second limit. The heap ceiling is not a total-process memory limit.
 
 | Check | Result and evidence |

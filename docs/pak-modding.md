@@ -20,7 +20,7 @@ Set `pakDirectories` in your `configuration.json`; the single `configuration.exa
 }
 ```
 
-Launch the same MCP executable with `--config <absolute-configuration-file>`. Call `workbench_status`, then explicitly call `pak_prepare` if unprepared or stale. Preparation is one awaited request; allow several minutes in the client timeout. Standard MCP cancellation stops work without publishing an incomplete revision. Installed archives remain read-only.
+Launch the same MCP executable with `--config <absolute-configuration-file>`. Call `workbench_status`, then explicitly call `pak_prepare` if unprepared or stale. Preparation is one awaited request; allow several minutes in the client timeout for the first one. Later ones reuse unchanged archives (8 seconds instead of about two minutes for 97 GB of archives on 2026-12-28). Standard MCP cancellation stops work without publishing an incomplete revision. Installed archives remain read-only.
 
 Remove roots for products you do not have installed: missing/inaccessible roots fail explicitly, while an existing empty root is reported with zero archives. A game-only user can keep just `dataDirectory` and `pakDirectories.game`. `workbench_status(details=true)` supplies `pak.sourceCoverage`, which reports archive, entry and script counts for every configured root. The roots cover nested `core`, `data` and downloaded mod folders automatically. Custom source labels are supported; these four labels are conventions, not special installation rules.
 
@@ -35,7 +35,7 @@ Every configured path (including native executable/Ghidra/JDK paths) supports:
 
 Use forward slashes in JSON or escape backslashes as `\\`. Drive-relative paths such as `D:folder` and root-relative paths such as `\folder` are rejected as ambiguous. Input/output containment checks run after resolution. Moving the configuration file can change relative locations; changing a variable can change the selected installation. Run `ReforgerMcp.exe --check-config <configuration-path>` before connecting to view the resolved locations and check configured input existence without creating a store. This check does not validate PAK format, runtime versions or write permissions. No registry/Steam scan, silent alternate path, or automatic install selection is used.
 
-Preparation hashes every archive, catalogues entries, and stores readable text from supported script/resource formats in `<dataDirectory>/paks/<revision>/content.bin`. Identical bytes share storage; every source/archive entry keeps its identity. The manifest records hashes and byte ranges. `pak_read` and `pak_extract` still read/export exact selected source entries.
+Preparation hashes every new or changed archive, catalogues entries, and stores readable text from supported script/resource formats in `<dataDirectory>/paks/<revision>/content.bin`. Identical bytes share storage; every source/archive entry keeps its identity. The manifest records hashes and byte ranges. `pak_read` and `pak_extract` still read/export exact selected source entries.
 
 `workbench_status(details=true)` reports `pak.supportedTextExtensions`, per-format `textCoverage`, searchable/excluded counts and bounded exclusion examples. Scripts, prefabs, layouts, configs, materials, worlds and layers participate. Binary/invalid UTF-8 candidates and entries over the 64 MiB read limit are explicitly excluded. Unsupported extensions remain path-searchable and readable/exportable within ordinary bounds. No guessed encoding, resource conversion, inheritance expansion or override precedence is applied.
 
@@ -49,7 +49,9 @@ Successful search/read calls already check freshness. Reuse their revision inste
 
 | Need | Requests |
 | --- | --- |
-| Find a class or example implementation | `pak_search_text(query: "class SCR_SoundManagerModule")`, then `pak_read(entryId: <returned ID>)`. |
+| Look up a class or method | `script_api(names: ["SCR_SoundManagerModule"])`; add `members: "play"` to filter methods through its bases and mods, or use `members` alone to search every class. |
+| See a prefab with its parents merged | `pak_resolve(resource: <entryId, path or {GUID}path>)`; add `find: "RigidBody"` for one component. |
+| Check your own addon | `addon_check(addonDirectory: <absolute folder with the .gproj>)`. |
 | Find usages of a method | `pak_search_text(query: "GetSoundMapTag")`; inspect the returned source lines and context. |
 | Explore several known terms together | `pak_search_text(queries: ["RplComponent", "RplRpc", "Replication"], source: "game")`. Use either `query` or `queries`. A batch accepts 1–8 queries, shares source/path filters, and returns up to three 180-character snippets per query. |
 | Continue one batch query | Use `pak_search_text(query: <group query>, offset: <group nextOffset>, revision: <returned revision>)` with the same filters. Omit offset/limit on the batch itself. |
@@ -66,21 +68,33 @@ Successful search/read calls already check freshness. Reuse their revision inste
 | Limit by format or source | Add `extension: ".c"` or `source: "game"` to `pak_search`. `pak_search_text` also supports exact `source`: `game`, `server`, `workbench`, or `addons` with the example configuration. Filters intersect. |
 | Focus on one downloaded add-on | Use `pak_search_text(query: <text>, source: "addons", pathQuery: <mod-folder-name>)`. Asset results also retain that folder in `archive`/`id`. |
 
-`pak_search_text` returns `files: [{entryId, sha256, matches: [{line, text, truncated}]}]`, also inside each batch query group. This replaces flat `items`; file identity/hash appear once per page group. `total`, `offset`, `limit` and `nextOffset` still count matching lines, not files. A file can span pages; source copies remain distinct.
+`pak_search_text` returns `files: [{entryId, matches: ["12: text"]}]`, also inside each batch query group. `pak_read` returns `lines` in the same `"number: text"` form, and `pak_search` returns `items` as entry IDs. A `…[clipped]` ending marks a shortened line. `total`, `offset`, `limit` and `nextOffset` still count matching lines, not files. A file can span pages; source copies remain distinct.
 
 All search terms are literal, case-insensitive, separated by whitespace and ANDed. Content terms must occur on the same line. These searches do not parse Enforce syntax or prove that a native declaration is a supported callable mod API. Validate authored scripts in Workbench using the normal development workflow.
 
-Asset pages use zero-based `offset` and `limit` 1–100; text read pages use a zero-based **line** offset. Returned line numbers are one-based. `nextOffset: null` means exhausted. Pass `revision` on subsequent pages, reads and extraction to pin the evidence. A changed revision fails explicitly. Lines longer than 2,000 characters are marked truncated; obtain complete bytes through `pak_extract`.
+Asset pages use zero-based `offset` and `limit` 1–100; text read pages use a zero-based **line** offset. Returned line numbers are one-based. A missing `nextOffset` means exhausted. Pass `revision` on subsequent pages, reads and extraction to pin the evidence. A changed revision fails explicitly. Lines longer than 2,000 characters are clipped; obtain complete bytes through `pak_extract`.
+
+## Script, inheritance and addon analysis
+
+These three tools read the prepared catalogue and never change files.
+
+`script_api` parses declarations only. Identical files are read once, from the archive that holds the most scripts, so the game's own copy is preferred over copies packed inside mods. In a preprocessor condition only the first branch is read. The first call after a preparation parses all scripts (about 4 seconds, including loading the catalogue); later calls take about 0.2 seconds.
+
+`pak_resolve` follows the parent of the resource and expands component (`.ct`) and config templates inside it. Instances are matched by GUID; a list of plain values replaces the inherited list unless it is written with `+{`. Compared on 2026-12-28 with the editor's resolved values for `Character_US_BaseLoadout.et`: all 51 components and 136 of 137 assigned values agreed (enum values appear by name on disk and by number in the editor). The exception, `m_AccessKey`, is not stored in these files. An addon that overrides the same path is listed in `samePathElsewhere`, not merged.
+
+`addon_check` compares an addon folder with the catalogue and with dependency addons that lie beside it. Installed archives contain no `.meta` files, so an installed GUID is confirmed by how other installed resources use it; one that nothing uses is reported as unconfirmed, which is not proof of an error. Broken links that the game ships itself are ignored. Text labels are checked only for prefixes the addon defines.
+
+Run `dotnet run --project tests/ModAnalysis -c Release` for their regression checks.
 
 ## Updates, recovery and boundaries
 
-Every operation checks the configured archive set, lengths and modification times. A game update/addition/removal is reported as stale. Run `pak_prepare` to rehash everything and build a fresh revision. Full SHA-256 is captured during preparation; ordinary queries do **not** rehash every archive. Changes that preserve both length and modification time require an explicit prepare to detect.
+Every operation checks the configured archive set, lengths and modification times. A game update/addition/removal is reported as stale. Run `pak_prepare` to build a fresh revision. It reuses the entries and text of every archive whose path, length and modification time are unchanged, and hashes the rest. Changes to an archive that preserve both length and modification time are not detected; to force a full rebuild, stop the server and delete `current.json`. Requests from several clients queue for up to 30 seconds. Freshness is checked once, after the read, and a stale catalogue takes precedence over any other error.
 
-Each explicit prepare retires the active pointer first. Failure, cancellation or a crash leaves no current catalogue; fix the reported cause and request preparation again. Old and incomplete revision folders remain for diagnosis, with no automatic fallback. Content searches verify selected readable byte ranges against their hashes. Missing/edited content fails explicitly; preparation creates a clean store. Status checks catalogue/source freshness, not every stored byte. Loose text candidates are rehashed during freshness checks, including resources.
+Each explicit prepare retires the active pointer first. Failure, cancellation or a crash leaves no current catalogue; fix the reported cause and request preparation again. A successful preparation deletes the catalogue it replaced. Incomplete and older revision folders remain, with no automatic fallback. Content searches verify each stored text against its hash once, and again after the store file changes. Missing/edited content fails explicitly; preparation reads damaged text from its archive again. Status checks catalogue/source freshness, not every stored byte. Loose text candidates are rehashed during freshness checks, including resources.
 
-One content file avoids opening a separate mirror file for every resource. Search scans identical stored content once per request, using up to eight workers (capped by available processors), and merges results in catalogue order. At most two documents larger than 4 MiB decode concurrently to limit overlapping large allocations. Workers retain counts; selected previews are read afterward, preserving paging without buffering every match. Hash and freshness checks remain mandatory. A batch shares one scan across up to eight queries. Results report `searchedFiles`, `excludedUnreadableFiles` and bounded exclusion examples for the selected filters. Do not edit the managed store.
+One content file avoids opening a separate mirror file for every resource. Search scans identical stored content once per request, using up to eight workers (capped by available processors), and merges results in catalogue order. At most two documents larger than 4 MiB decode concurrently to limit overlapping large allocations. Workers retain counts; selected previews are read afterward, preserving paging without buffering every match. Freshness checks remain mandatory. A batch shares one scan across up to eight queries. Results report `searchedFiles` and, when there are any, `excludedUnreadableFiles` for the selected filters. Do not edit the managed store.
 
-Keep only one server per `dataDirectory`. Linked source/output paths are rejected. Destinations cannot overlap PAK input folders. Extraction writes to a fresh managed directory, never to a caller-supplied game/mod path. Old revisions and exports accumulate; stop the server and manually remove only unneeded derived folders, retaining the revision named in `current.json`.
+Keep only one server per `dataDirectory`. Linked source/output paths are rejected. Destinations cannot overlap PAK input folders. Extraction writes to a fresh managed directory, never to a caller-supplied game/mod path. Failed revisions and exports accumulate; stop the server and manually remove only unneeded derived folders, retaining the revision named in `current.json`.
 
 Current format support is PAC1 with stored or zlib payloads (compression IDs 0 and 262). Metadata search can expose other compression IDs, but attempts to decode them fail explicitly. Each selected payload is limited to 64 MiB stored and decoded; the unique readable text store to 8 GiB; each FILE table to 64 MiB; each archive tree to one million nodes/64 levels and the catalogue to two million entries. Global catalogue/store bounds fail preparation; oversized text candidates remain explicitly excluded from content search.
 

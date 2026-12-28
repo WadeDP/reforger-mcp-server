@@ -44,10 +44,8 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
         lock (operationLock)
             operation = operations.SingleOrDefault(o => o.Id == id)
                 ?? throw new ArgumentException("Unknown or expired operationId. The last 16 native operations are retained on this connection; do not replay an uncertain mutation.");
-        var result = await windows.PendingResult(operation.Work, id, operation.Pid, operation.Started, "workbench_operation", ct);
-        var completed = ReferenceEquals(result, operation.Work.IsCompletedSuccessfully ? operation.Work.Result : null);
-        return OperationPresentation.Present(result is RuntimeResult runtime ? runtime.Present(id, details) : result,
-            id, completed, "workbench_operation", knownRevision, details);
+        return await windows.Follow(operation.Work, id, operation.Pid, operation.Started, "workbench_operation", WorkbenchWindows.PollWait, ct,
+            knownRevision, details, result => result is RuntimeResult runtime ? runtime.Present(id, details) : details ? result : ToolOutput.Native(result));
     }
 
     public Task<object> Status(CancellationToken ct) => Run(_ =>
@@ -61,7 +59,6 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
             processId = process.Id,
             executable = process.MainModule!.FileName,
             version = process.MainModule.FileVersionInfo.FileVersion,
-            backend = "Windows UI Automation observations",
             nativeReload = NativeWorkbench.Status(process),
             automaticResourceLeakSuppression = AutomaticResourceLeakSuppression,
             automaticFocusPolicy = AutomaticFocusPolicy,
@@ -74,14 +71,13 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
             }).ToArray(),
             compilerOutput = output,
             outputTruncated = output?.Length > OutputLimit,
-            diagnostics = editor is null ? null : Diagnostics(editor),
-            scope = "Current editor observations; compiler output may be from an earlier operation. Not proof of active project, reload completion, or standalone game-client state."
+            diagnostics = editor is null ? null : Diagnostics(editor)
         };
     }, ct);
 
     public Task<object> Reload(int processId, CancellationToken ct)
     {
-        if (processId <= 0) throw new ArgumentException("processId must come from workbench_script_status.");
+        if (processId <= 0) throw new ArgumentException("processId must come from workbench_status.");
         return Start(token => ExecuteCore(processId, token), ct);
     }
 
@@ -92,12 +88,12 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
             throw new ArgumentException("resourceName must be one .ent world path or resource name, at most 240 UTF-8 bytes, without control characters or semicolons.");
         if (prefab && !System.Text.RegularExpressions.Regex.IsMatch(resourceName, "^\\{[0-9A-Fa-f]{16}\\}.+\\.et$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             throw new ArgumentException("Prefab opening requires a GUID-qualified resource name: {GUID}path.et.");
-        if (processId <= 0) throw new ArgumentException("processId must come from workbench_script_status.");
+        if (processId <= 0) throw new ArgumentException("processId must come from workbench_status.");
         var world = resourceName.Replace('\\', '/');
         return await Start(token =>
         {
             using var process = SelectProcess();
-            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_script_status.");
+            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_status.");
             var windows = Windows(process.Id);
             RequiredWindow(windows, ResourceManager);
             if (windows.Any(IsModal) || windows.Any(w => !w.Current.IsEnabled))
@@ -116,18 +112,18 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
     public Task<object> Play(string action, int processId, CancellationToken ct)
     {
         if (action is not ("status" or "start" or "stop")) throw new ArgumentException("action must be status, start or stop.");
-        if (processId <= 0) throw new ArgumentException("processId must come from workbench_script_status.");
+        if (processId <= 0) throw new ArgumentException("processId must come from workbench_status.");
         return Start(token =>
         {
             using var process = SelectProcess();
-            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_script_status.");
+            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_status.");
             var windows = Windows(process.Id);
             RequiredWindow(windows, ResourceManager);
             if (windows.Any(IsModal) || windows.Any(w => !w.Current.IsEnabled))
                 throw Blocked(process, "Resolve disabled editors or modal dialogs before inspecting or changing Play mode.");
             token.ThrowIfCancellationRequested();
             if (action != "status") editObservations.Clear();
-            return NativeWorkbench.Execute(process, token, play: action);
+            return action == "start" ? logs.WithLog(process, true, () => NativeWorkbench.Execute(process, token, play: action)) : NativeWorkbench.Execute(process, token, play: action);
         }, ct);
     }
 
@@ -147,22 +143,22 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
             // Only completed entries are evicted. The native lane still protects uncertain work.
             if (operations.Count == OperationCapacity) operations.RemoveAt(0);
             var work = Run(operation, CancellationToken.None, timeout ?? TimeSpan.FromSeconds(190));
-            record = new(Guid.NewGuid().ToString("N"), work, pid, started);
+            record = new(WorkbenchInstances.NewId(pid), work, pid, started);
             operations.Add(record);
             _ = work.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
-        await Task.WhenAny(record.Work, Task.Delay(500));
-        var result = await windows.PendingResult(record.Work, record.Id, record.Pid, record.Started, "workbench_operation", CancellationToken.None);
-        var completed = ReferenceEquals(result, record.Work.IsCompletedSuccessfully ? record.Work.Result : null);
-        if (completed) return result is RuntimeResult finished ? finished.Present(record.Id) : result;
-        return OperationPresentation.Present(result is RuntimeResult runtime ? runtime.Present(record.Id) : result,
-            record.Id, completed, "workbench_operation");
+        await Task.WhenAny(record.Work, Task.Delay(500, ct));
+        if (!record.Work.IsCompleted)
+            return await windows.Follow(record.Work, record.Id, record.Pid, record.Started, "workbench_operation", WorkbenchWindows.PollWait, ct,
+                present: result => result is RuntimeResult runtime ? runtime.Present(record.Id) : ToolOutput.Native(result));
+        var completed = await record.Work;
+        return completed is RuntimeResult finished ? finished.Present(record.Id) : ToolOutput.Native(completed, record.Id);
     }
 
     private object ExecuteCore(int processId, CancellationToken ct)
     {
         using var process = SelectProcess();
-        if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_script_status.");
+        if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_status.");
         var windows = Windows(process.Id);
         if (windows.Any(IsModal)) throw Blocked(process, "Workbench has a modal dialog. Resolve it before reloading.");
         RequiredWindow(windows, ResourceManager);
@@ -194,6 +190,12 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
             result["diagnostics"] = System.Text.Json.JsonSerializer.SerializeToNode(logs.ReloadErrors(checkpoint, process, ct), Configuration.Json);
         return result;
     }
+    private object Logged(bool errorsOnly, Func<object> action)
+    {
+        using var process = SelectProcess();
+        return logs.WithLog(process, errorsOnly, action);
+    }
+
     private Process SelectProcess() => SelectProcess(configuration);
     internal static Process SelectProcess(Configuration configuration)
     {
@@ -277,13 +279,14 @@ public sealed partial class WorkbenchSession(Configuration configuration, Workbe
     private async Task<object> Run(Func<CancellationToken, object> operation, CancellationToken ct, TimeSpan? timeout = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (!await gate.WaitAsync(0, ct)) throw new WorkbenchBusyException("Native Workbench operation is busy. Inspect screenshots; do not retry a mutation blindly.");
+        // Startup maintenance and short reads hold the editor briefly. Nothing has been sent yet, so waiting for them is safe.
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(3), ct)) throw new WorkbenchBusyException("This Workbench is still running another operation, so this one was not started. Finish or inspect that operation first.");
         var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(40));
         // Keep the lock until UIA returns, even when the caller stops waiting.
         var work = Task.Run(() =>
         {
-            using var mutex = new Mutex(false, @"Local\ReforgerMcp.Workbench.Scripts");
+            using var mutex = new Mutex(false, $"Local\\ReforgerMcp.Workbench.Scripts.{configuration.Workbench?.ProcessId}");
             var acquired = false;
             try
             {

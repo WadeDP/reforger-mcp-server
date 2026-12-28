@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Windows.Automation;
 
@@ -32,7 +33,7 @@ public sealed class WorkbenchWindows(Configuration configuration)
         {
             CaptureNative.GetWindowThreadProcessId(hwnd, out var pid);
             if (pid != process.Id || !CaptureNative.IsWindowVisible(hwnd)) return true;
-            var id = Guid.NewGuid().ToString("N"); var title = Title(hwnd); var cls = Class(hwnd);
+            var id = WorkbenchInstances.NewId(process.Id); var title = Title(hwnd); var cls = Class(hwnd);
             var canClose = cls.StartsWith("Qt", StringComparison.Ordinal) && IsWindowEnabled(hwnd);
             nativeWindows.Add(id, new(hwnd, process.Id, process.StartTime.ToUniversalTime().Ticks, title, cls, expires));
             result.Add(new { windowId = id, title, windowClass = cls, enabled = IsWindowEnabled(hwnd), canClose });
@@ -49,7 +50,7 @@ public sealed class WorkbenchWindows(Configuration configuration)
             if (oldestCompleted is not null) { operations.TryRemove(oldestCompleted, out _); operationOrder.Remove(oldestCompleted); }
             if (operations.Count >= 64) throw new InvalidOperationException("Too many pending UI actions; inspect existing operation results.");
         }
-        var id = Guid.NewGuid().ToString("N");
+        var id = WorkbenchInstances.NewId(pid);
         var task = Task.Run<object>(() =>
         {
             try
@@ -62,17 +63,43 @@ public sealed class WorkbenchWindows(Configuration configuration)
         });
         operations.TryAdd(id, new(task, pid, start));
         operationOrder.Add(id);
-        return new { state = "pending", operationId = id, action = command.Action, scope = "Queued native Qt action. Inspect windows and poll workbench_window_action_status; never replay an uncertain action. Dialog-opening commands may remain pending until the dialog closes." };
+        return new { state = "pending", operationId = id, action = command.Action, scope = "Queued native Qt action. Inspect windows and poll workbench_operation; never replay an uncertain action. Dialog-opening commands may remain pending until the dialog closes." };
     }
+    internal bool Owns(string operationId) => operations.ContainsKey(operationId);
     public async Task<object> Status(string operationId, CancellationToken ct, bool details = false, string? knownRevision = null)
     {
         if (!operations.TryGetValue(operationId, out var operation)) throw new ArgumentException("Unknown UI operationId (up to 64 results retained on this server; oldest completed results are pruned at capacity).");
-        ct.ThrowIfCancellationRequested();
-        await Task.WhenAny(operation.Work, Task.Delay(100, ct));
-        var result = await PendingResult(operation.Work, operationId, operation.ProcessId, operation.ProcessStart,
-            "workbench_window_action_status", ct);
-        var completed = ReferenceEquals(result, operation.Work.IsCompletedSuccessfully ? operation.Work.Result : null);
-        return OperationPresentation.Present(result, operationId, completed, "workbench_window_action_status", knownRevision, details);
+        return await Follow(operation.Work, operationId, operation.ProcessId, operation.ProcessStart,
+            "workbench_operation", PollWait, ct, knownRevision, details, result => details ? result : ToolOutput.Native(result));
+    }
+
+    // Long enough to finish most operations within one request, short enough for client timeouts.
+    internal static readonly TimeSpan PollWait = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan ActionWait = TimeSpan.FromSeconds(3);
+
+    // Waits here instead of making the caller poll. Returns when the operation completes, when windows
+    // that the caller has not seen are open, or when the wait ends.
+    internal async Task<object> Follow(Task<object> work, string id, int pid, long started, string pollTool, TimeSpan wait,
+        CancellationToken ct, string? knownRevision = null, bool details = false, Func<object, object>? present = null)
+    {
+        var timer = Stopwatch.StartNew();
+        string? seen = null;
+        for (var step = 250; ; step = Math.Min(step * 2, 1000))
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.WhenAny(work, Task.Delay(step, ct));
+            var result = await PendingResult(work, id, pid, started, pollTool, ct);
+            var completed = ReferenceEquals(result, work.IsCompletedSuccessfully ? work.Result : null);
+            var shown = (System.Text.Json.Nodes.JsonObject)OperationPresentation.Present(present?.Invoke(result) ?? result,
+                id, completed, pollTool, knownRevision, details);
+            if (completed || timer.Elapsed >= wait) return shown;
+            if (shown["dialogInspection"]?["windows"] is not System.Text.Json.Nodes.JsonArray { Count: > 0 }) { seen = null; continue; }
+            // A dialog appears before its text and buttons do, so it is reported once two looks agree.
+            var revision = shown["revision"]!.GetValue<string>();
+            if (revision == seen) return shown;
+            seen = revision == knownRevision ? null : revision;
+            if (seen is not null) step = 125;
+        }
     }
 
     // Observation uses the existing UI lane, never the native operation's mutex.
@@ -95,13 +122,12 @@ public sealed class WorkbenchWindows(Configuration configuration)
     internal async Task<object> BlockedResult(string reason, int pid, long started, CancellationToken ct) => new
     {
         state = "blocked", dispatched = false, reason,
-        blockerInspection = await Observe(true, pid, started, ct),
-        scope = "Pre-dispatch rejection. Observed windows provide context, not proof that every listed window is a blocker. No save, close, dialog answer or retry was performed."
+        blockerInspection = await Observe(true, pid, started, ct)
     };
 
     private async Task<object> Observe(bool includeEditors, int pid, long started, CancellationToken ct)
     {
-        try { return await Run(() => Inspect(!includeEditors, pid, started), ct, TimeSpan.FromSeconds(1)); }
+        try { return ToolOutput.Dialogs(await Run(() => Inspect(!includeEditors, pid, started), ct, TimeSpan.FromSeconds(1))); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new { state = "unavailable", reason = ex.Message,
@@ -172,7 +198,7 @@ public sealed class WorkbenchWindows(Configuration configuration)
         var result = new List<object>();
         for (var i = 0; i < 100 && child is not null; i++)
         {
-            var id = Guid.NewGuid().ToString("N");
+            var id = WorkbenchInstances.NewId(owner.Pid);
             controls.Add(id, new(owner, child, RuntimeId(child), ControlFingerprint(child), ancestors));
             result.Add(new { controlId = id, name = child.Current.Name, automationId = child.Current.AutomationId,
                 type = child.Current.ControlType.ProgrammaticName, enabled = child.Current.IsEnabled,
@@ -307,12 +333,20 @@ public sealed class WorkbenchWindows(Configuration configuration)
     private string AddSelection(Selection selection)
     {
         if (selections.Count >= 2000) throw new InvalidOperationException("Window snapshot is full; explicitly list workbench_windows to replace old selections.");
-        var id = Guid.NewGuid().ToString("N");
+        var id = WorkbenchInstances.NewId(selection.Pid);
         selections.Add(id, selection);
         return id;
     }
 
-    public Task<object> Act(string selectionId, string action, CancellationToken ct, string? value = null) => Run(() =>
+    public async Task<object> Act(string selectionId, string action, CancellationToken ct, string? value = null)
+    {
+        var dispatched = await Dispatched(selectionId, action, ct, value);
+        return JsonSerializer.SerializeToNode(dispatched, Configuration.Json)?["operationId"]?.GetValue<string>() is { } id &&
+            operations.TryGetValue(id, out var operation)
+            ? await Follow(operation.Work, id, operation.ProcessId, operation.ProcessStart, "workbench_operation", ActionWait, ct, present: result => ToolOutput.Native(result))
+            : dispatched;
+    }
+    private Task<object> Dispatched(string selectionId, string action, CancellationToken ct, string? value) => Run(() =>
     {
         if (action is not ("invoke" or "close" or "menu" or "toggle" or "set_text" or "finish_edit" or "select" or "activate" or "expand" or "collapse" or "open_choices" or "choose" or "add_item"))
             throw new ArgumentException("action must be invoke, close, menu, toggle, set_text, finish_edit, select, activate, expand, collapse, open_choices, choose or add_item, as advertised by inspection.");
@@ -402,7 +436,8 @@ public sealed class WorkbenchWindows(Configuration configuration)
     private async Task<object> Run(Func<object> action, CancellationToken ct, TimeSpan? inspectionTimeout = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (!await gate.WaitAsync(0, ct)) throw new InvalidOperationException("Workbench window inspection/action is busy.");
+        // A waiting operation inspects dialogs briefly; other requests queue behind it.
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(2), ct)) throw new InvalidOperationException("Workbench window inspection/action is busy.");
         var work = Task.Run(() => { try { ct.ThrowIfCancellationRequested(); return action(); } finally { gate.Release(); } }, CancellationToken.None);
         try { return await work.WaitAsync(inspectionTimeout ?? TimeSpan.FromSeconds(10), ct); }
         catch (Exception ex) when (ex is ElementNotAvailableException or COMException)

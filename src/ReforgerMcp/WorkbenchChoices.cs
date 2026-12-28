@@ -71,84 +71,102 @@ public sealed partial class WorkbenchSession
     }, ct);
 }
 
-// Explicit process-local opt in. The service stops on errors/uncertain outcomes;
+// Explicit process-local opt in. Each editor's refresh stops on errors/uncertain outcomes;
 // it does not keep retrying failed native writes or substitute another backend.
-public sealed class WorkbenchChoices(WorkbenchSession session, ILogger<WorkbenchChoices> logger) : BackgroundService
+public sealed class WorkbenchChoices(WorkbenchInstances instances, ILogger<WorkbenchChoices> logger) : BackgroundService
 {
-    private int processId;
-    private int generation;
+    private sealed class Entry : IDisposable
+    {
+        public object Status = new { state = "starting" };
+        public bool Active = true;
+        public Task Work = Task.CompletedTask;
+        public readonly NativeWorkbench.VerificationScope Verification = new();
+        public void Dispose() => Verification.Dispose();
+    }
+    private readonly Dictionary<int, Entry> entries = [];
     private readonly object stateLock = new();
-    private object status = new { state = "disabled" };
     public object Configure(string action, int pid)
     {
         lock (stateLock)
         {
+            if (action is not ("enable" or "disable" or "status")) throw new ArgumentException("action must be enable, disable or status.");
             if (action == "enable")
             {
                 if (pid <= 0) throw new ArgumentException("Choose the current Workbench processId.");
-                processId = pid;
-                generation++;
-                status = new { state = "starting", processId = pid };
+                if (!entries.TryGetValue(pid, out var current) || !current.Active) entries[pid] = new Entry { Status = new { state = "starting", processId = pid } };
             }
-            else if (action == "disable") { processId = 0; generation++; status = new { state = "disabled" }; }
-            else if (action != "status") throw new ArgumentException("action must be enable, disable or status.");
-            return status;
+            else if (action == "disable")
+                foreach (var entry in entries.Where(e => pid <= 0 || e.Key == pid).Select(e => e.Value))
+                { entry.Active = false; entry.Status = new { state = "disabled" }; }
+            if (pid > 0) return entries.TryGetValue(pid, out var selected) ? selected.Status : new { state = "disabled" };
+            var active = entries.Where(e => e.Value.Active).ToArray();
+            return active.Length switch
+            {
+                0 => entries.Count == 1 ? entries.Values.Single().Status : new { state = "disabled" },
+                1 => active[0].Value.Status,
+                _ => new { state = "several", editors = active.Select(e => new { processId = e.Key, status = e.Value.Status }).ToArray() }
+            };
         }
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        NativeWorkbench.VerificationScope? verification = null;
-        int verifiedGeneration = -1;
+        var running = new List<Entry>();
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
                 await Task.Delay(1000, stoppingToken);
-                int pid, version;
-                lock (stateLock) { pid = processId; version = generation; }
-                if (verifiedGeneration != version)
+                lock (stateLock)
                 {
-                    verification?.Dispose();
-                    verification = null;
-                    verifiedGeneration = version;
-                }
-                if (pid == 0) continue;
-                try
-                {
-                    verification ??= new NativeWorkbench.VerificationScope();
-                    var result = await session.RefreshChoices(pid, verification, stoppingToken);
-                    lock (stateLock) { if (version == generation) status = result; }
-                }
-                catch (WorkbenchBusyException) { /* Known refusal before dispatch; wait for idle. */ }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-                catch (Exception ex)
-                {
-                    lock (stateLock)
+                    foreach (var done in running.Where(e => e.Work.IsCompleted && !e.Active).ToArray()) { done.Dispose(); running.Remove(done); }
+                    foreach (var (pid, entry) in entries.Where(e => e.Value.Active && e.Value.Work.IsCompleted))
                     {
-                        if (version == generation)
-                        {
-                            processId = 0;
-                            generation++;
-                            status = new { state = "unavailable", processId = pid, error = ex.Message };
-                        }
+                        if (!running.Contains(entry)) running.Add(entry);
+                        entry.Work = Refresh(pid, entry, stoppingToken);
                     }
-                    logger.LogWarning("Dynamic choices stopped: {Reason}", ex.Message);
                 }
             }
         }
-        finally { verification?.Dispose(); }
+        finally
+        {
+            await Task.WhenAll(running.Select(e => e.Work));
+            foreach (var entry in running) entry.Dispose();
+        }
+    }
+    private async Task Refresh(int pid, Entry entry, CancellationToken stoppingToken)
+    {
+        await Task.Yield();
+        try
+        {
+            var result = await instances.Session(pid).RefreshChoices(pid, entry.Verification, stoppingToken);
+            lock (stateLock) { if (entry.Active) entry.Status = result; }
+        }
+        catch (WorkbenchBusyException) { /* Known refusal before dispatch; wait for idle. */ }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            lock (stateLock)
+            {
+                if (entry.Active)
+                {
+                    entry.Active = false;
+                    entry.Status = new { state = "unavailable", processId = pid, error = ex.Message };
+                }
+            }
+            logger.LogWarning("Dynamic choices stopped for process {ProcessId}: {Reason}", pid, ex.Message);
+        }
     }
 }
 
 [McpServerToolType]
-public sealed class WorkbenchChoicesTools(WorkbenchChoices choices, WorkbenchSession session)
+public sealed class WorkbenchChoicesTools(WorkbenchChoices choices, WorkbenchInstances instances)
 {
     [McpServerTool(Name = "workbench_reference_choices", ReadOnly = true, Destructive = false, OpenWorld = false)]
-    [Description("Read an installed editor reference provider through the production adapter. kind=values returns names; entities returns parallel entityIds/entityNames/entityLabels, including unnamed sources. Editor only, unavailable in Play. Discovery does not select, rename or edit entities. IDs and names require revalidation before a later edit; labels are not serialized references.")]
+    [Description("Read the choices an editor reference provider offers. kind=values returns names; entities returns parallel entityIds/entityNames/entityLabels, including unnamed entities. Edit mode only. Changes nothing. Check IDs and names again before a later edit; labels are not serialized references.")]
     public Task<object> Read(int processId, string provider, CancellationToken cancellationToken, string kind = "values") =>
-        session.ReadReferenceChoices(processId, provider, kind, cancellationToken);
+        instances.Session(processId).ReadReferenceChoices(processId, provider, kind, cancellationToken);
 
     [McpServerTool(Name = "workbench_dynamic_choices", ReadOnly = false, Destructive = false, OpenWorld = false)]
-    [Description("action=status|enable|disable: automatic inline choices for marked string combos; requires installed editor adapter. Refreshes live providers every second, changes no saved properties; stops on error.")]
+    [Description("action=status|enable|disable: automatic inline choices for marked string combos; requires installed editor adapter. Refreshes live providers every second, changes no saved properties; stops on error. processId selects one editor; omit it to read or disable all.")]
     public object Configure(string action = "status", int processId = 0) => choices.Configure(action, processId);
 }

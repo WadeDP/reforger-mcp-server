@@ -158,6 +158,42 @@ using (var cancel = new CancellationTokenSource())
     cancel.Cancel();
     await Reject(() => store.SearchText("x", "", 0, 10, revision, cancel.Token), "cancellation preserved");
 }
+var parallel = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(() => store.SearchText("LadderComponent", "", 0, 10, revision, default))));
+Check(parallel.Select(r => Json(r).GetProperty("total").GetInt32()).Distinct().Count() == 1, "parallel requests queue instead of failing");
+var compactRead = Json(await pakTools.Read(entryId: "packed/sample.pak/screen.layout", limit: 2, revision: revision));
+var wire = JsonSerializer.Serialize(compactRead, ToolOutput.Json);
+Check(compactRead.GetProperty("lines")[1].GetString() == "2:  Text \"échelle\"" && !wire.Contains("\\u0022") && wire.Contains("\\\"échelle\\\""),
+    "tool output numbers lines and keeps quotes readable");
+var clipped = Json(await pakTools.SearchText(query: "long-marker", pathQuery: ".layout", revision: revision));
+Check(clipped.GetProperty("files")[0].GetProperty("matches")[0].GetString()!.EndsWith("…[clipped]"), "tool output marks clipped lines");
+Check(Json(await pakTools.Search(query: "ladder", revision: revision)).GetProperty("items")[0].ValueKind == JsonValueKind.String, "path search returns entry IDs");
+
+// Refresh reuses unchanged archives, reads changed ones and removes only the catalogue it replaced.
+JsonNode Manifest(JsonElement summary) => JsonNode.Parse(File.ReadAllText(summary.GetProperty("manifest").GetString()!))!;
+string Texts(JsonNode m) => string.Join('\n', m["textFiles"]!.AsArray().Select(t => t!["entryId"] + "|" + t["sha256"] + "|" + t["textError"]));
+var unchangedBefore = Json(await store.Prepare(default));
+var beforeManifest = Manifest(unchangedBefore);
+var refreshed = Json(await store.Prepare(default));
+var afterManifest = Manifest(refreshed);
+Check(refreshed.GetProperty("reusedArchives").GetInt32() == 1 && Texts(beforeManifest) == Texts(afterManifest) &&
+    JsonNode.DeepEquals(beforeManifest["entries"], afterManifest["entries"]) && JsonNode.DeepEquals(beforeManifest["archives"], afterManifest["archives"]),
+    "refresh reuses an unchanged archive with an identical catalogue");
+Check(!Directory.Exists(Path.GetDirectoryName(unchangedBefore.GetProperty("manifest").GetString()!)), "refresh removes the catalogue it replaced");
+var storedText = refreshed.GetProperty("textStore").GetString()!;
+using (var damaged = new FileStream(storedText, FileMode.Open, FileAccess.Write)) damaged.WriteByte(42);
+var healed = Json(await store.Prepare(default));
+Check(Texts(Manifest(healed)) == Texts(afterManifest) && Json(await store.SearchText("LadderComponent", "", 0, 10, null, default)).GetProperty("total").GetInt32() == Json(parallel[0]).GetProperty("total").GetInt32(),
+    "refresh reads the archive again instead of copying damaged text");
+var changedFiles = new Dictionary<string, byte[]>(files) { ["added.et"] = Encoding.UTF8.GetBytes("Entity { AddedComponent {} }\n") };
+WritePak(Path.Combine(packed, "sample.pak"), changedFiles);
+await Reject(() => store.SearchText("LadderComponent", "", 0, 10, null, default), "changed archive rejected before refresh");
+await Reject(() => store.ReadText("missing", 0, 1, null, default), "stale catalogue takes precedence over an unknown entry");
+var changedStatus = Json(await store.Prepare(default));
+Check(changedStatus.GetProperty("reusedArchives").GetInt32() == 0 && Json(await store.SearchText("AddedComponent", "", 0, 10, null, default)).GetProperty("total").GetInt32() == 1,
+    "refresh reads a changed archive");
+WritePak(Path.Combine(packed, "sample.pak"), files);
+status = Json(await store.Prepare(default));
+revision = status.GetProperty("revision").GetString()!;
 store = new PakStore(config);
 Check(Json(await store.SearchText("échelle", "", 0, 10, revision, default)).GetProperty("total").GetInt32() == 1, "restart reuses text store");
 var local = Path.Combine(loose, "local.et");

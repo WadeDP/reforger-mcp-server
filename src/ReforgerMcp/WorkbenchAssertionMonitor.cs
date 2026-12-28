@@ -7,68 +7,59 @@ namespace ReforgerMcp;
 // A busy refusal is known to precede native dispatch; it is safe to defer it.
 internal sealed class WorkbenchBusyException(string message) : InvalidOperationException(message);
 
-internal sealed class WorkbenchAssertionMonitor(Configuration configuration, WorkbenchSession session,
+internal sealed class WorkbenchAssertionMonitor(Configuration configuration, WorkbenchInstances instances,
     ILogger<WorkbenchAssertionMonitor> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (configuration.Workbench is null) return;
-        (int Pid, long Started)? finished = null;
-        object? finishedResult = null;
+        // One worker per editor: a suppression waiting inside a blocked editor must not delay the others.
+        var workers = new Dictionary<WorkbenchContext, Task>();
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+            try
+            {
+                var live = instances.Live();
+                foreach (var gone in workers.Where(w => w.Value.IsCompleted && !live.Contains(w.Key)).Select(w => w.Key).ToArray()) workers.Remove(gone);
+                foreach (var context in live.Where(c => !workers.ContainsKey(c))) workers.Add(context, Suppress(context, stoppingToken));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { logger.LogDebug("Workbench discovery failed: {Reason}", ex.Message); }
+        }
+    }
+
+    private async Task Suppress(WorkbenchContext context, CancellationToken stoppingToken)
+    {
+        var pid = context.ProcessId;
         string? previous = null;
-        void Report(string state, int? pid, object? detail = null)
+        void Report(string state, object? detail)
         {
             var result = new { state, processId = pid, detail };
-            session.AutomaticResourceLeakSuppression = result;
+            context.Session.AutomaticResourceLeakSuppression = result;
             var text = JsonSerializer.Serialize(result, Configuration.Json);
             if (text == previous) return;
             previous = text;
             logger.LogInformation("Automatic resource-leak assertion suppression: {Result}", text);
         }
-
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-            (int Pid, long Started) identity;
-            try
+            while (true)
             {
-                using var process = WorkbenchSession.SelectProcess(configuration);
-                identity = (process.Id, process.StartTime.ToUniversalTime().Ticks);
-            }
-            catch (Exception ex)
-            {
-                Report("waiting_for_workbench", null, ex.Message);
-                continue;
-            }
-            if (finished == identity)
-            {
-                if (finishedResult is not null) session.AutomaticResourceLeakSuppression = finishedResult;
-                continue;
-            }
-            try
-            {
-                var result = JsonSerializer.SerializeToElement(
-                    await session.SuppressResourceLeaksAutomatically(identity.Pid, stoppingToken), Configuration.Json);
-                var state = result.GetProperty("state").GetString()!;
-                Report(state, identity.Pid, state == "blocked" ? result.GetProperty("reason").GetString() : result);
-                if (state != "blocked")
+                try
                 {
-                    finished = identity;
-                    finishedResult = session.AutomaticResourceLeakSuppression;
+                    var result = JsonSerializer.SerializeToElement(
+                        await context.Session.SuppressResourceLeaksAutomatically(pid, stoppingToken), Configuration.Json);
+                    var state = result.GetProperty("state").GetString()!;
+                    Report(state, state == "blocked" ? result.GetProperty("reason").GetString() : result);
+                    if (state != "blocked") return;
                 }
-            }
-            catch (WorkbenchBusyException ex)
-            {
-                Report("waiting_for_idle", identity.Pid, ex.Message);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception ex)
-            {
-                // Never replay an uncertain dispatch or repeatedly probe an incompatible binary.
-                finished = identity;
-                Report("unavailable", identity.Pid, ex.Message);
-                finishedResult = session.AutomaticResourceLeakSuppression;
+                catch (WorkbenchBusyException ex) { Report("waiting_for_idle", ex.Message); }
+                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             }
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        // Never replay an uncertain dispatch or repeatedly probe an incompatible binary.
+        catch (Exception ex) { Report("unavailable", ex.Message); }
     }
 }

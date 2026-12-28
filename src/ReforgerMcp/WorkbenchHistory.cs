@@ -29,7 +29,7 @@ public sealed partial class WorkbenchSession
 }
 
 [McpServerToolType]
-public sealed class WorkbenchHistoryTools(WorkbenchSession session)
+public sealed class WorkbenchHistoryTools(WorkbenchInstances instances)
 {
     [McpServerTool(Name = "workbench_save_world", ReadOnly = false, Destructive = true, OpenWorld = false)]
     [Description("Save ALL pending edits in the existing named expectedWorld; invalidates edit tokens. Requires stopped Play and world mode.")]
@@ -51,7 +51,7 @@ public sealed class WorkbenchHistoryTools(WorkbenchSession session)
 
     private async Task<object> Run(int processId, string expectedWorld, string action, CancellationToken ct)
     {
-        try { return await session.History(processId, expectedWorld, action, ct); }
+        try { return await instances.Session(processId).History(processId, expectedWorld, action, ct); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }
 }

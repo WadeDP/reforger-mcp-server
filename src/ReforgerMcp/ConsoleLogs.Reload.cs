@@ -51,8 +51,8 @@ public sealed partial class ConsoleLogs
                 throw new InvalidOperationException("Fresh completed reload log boundary unavailable.");
             // A replacement between the checkpoint verification and current read must not pass.
             Read(before.Source, before.Session, "session", 0, null, null, null, false, 1, 1, before.Revision, budget.Token);
-            return new { state = "observed", errors = current,
-                scope = "Error lines from the single completed reload cycle appended to this process-owned log after dispatch preparation. Raw messages retain file/line information where emitted. Not an independent success or root-cause diagnosis." };
+            return new { state = "observed", errorLines = current.MatchedLines, errors = current.Entries.Select(e => $"{e.Line}: {e.Text}").ToArray(),
+                nextLine = current.TotalLines + 1 };
         }
         catch (Exception ex)
         { return new { state = "unavailable", reason = "Fresh reload diagnostics unavailable: " + ex.Message }; }

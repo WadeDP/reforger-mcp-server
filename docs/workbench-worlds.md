@@ -111,7 +111,7 @@ declarations are in the installed `GameLib/generated/WorkbenchAPI/Modules/Resour
 
 `workbench_open_world` opens one world in the already running configured Workbench. It shares the temporary native dispatcher with script reload. No project scripts, bridge, installed DLL, key presses, menu invocation or foreground prerequisite are involved. Java/Ghidra is only needed when researching a new binary profile, not at runtime.
 
-Call `workbench_script_status` for the current `processId`, then:
+Call `workbench_status` for the current `processId`, then:
 
 ```json
 {"resourceName":"{A701424D70022078}worlds/MP/MpTest/MpTest_Basic.ent","processId":12345}

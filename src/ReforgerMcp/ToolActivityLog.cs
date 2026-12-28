@@ -177,7 +177,7 @@ public sealed class ToolActivityLog : IDisposable
         {
             var key = Label(pair.Key);
             var scalar = pair.Key is "limit" or "offset" or "maxResults" or "maxLines" or "line" or "count" or "timeoutMs" or "recursive" or "dryRun" or "details";
-            var runtimeName = tool is "workbench_runtime_call" or "workbench_runtime_prepare" &&
+            var runtimeName = tool == "workbench_runtime_call" &&
                 pair.Key is "entityName" or "componentType" or "method" or "returnType";
             safe[key] = runtimeName && pair.Value.ValueKind == JsonValueKind.String
                 ? pair.Value.GetString()![..Math.Min(pair.Value.GetString()!.Length, 240)]

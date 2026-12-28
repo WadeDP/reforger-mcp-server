@@ -55,6 +55,8 @@ public sealed record Configuration
             Workbench = config.Workbench is null ? null : config.Workbench with
             {
                 Executable = ResolvePath(config.Workbench.Executable, directory, "workbench.executable"),
+                SharedProfileDirectory = config.Workbench.SharedProfileDirectory is null ? null :
+                    ResolvePath(config.Workbench.SharedProfileDirectory, directory, "workbench.sharedProfileDirectory"),
                 AddonDirectories = (config.Workbench.AddonDirectories ?? throw new InvalidDataException("workbench.addonDirectories must be an array."))
                     .Select(p => ResolvePath(p, directory, "workbench.addonDirectories")).ToArray()
             }
@@ -77,6 +79,10 @@ public sealed record Configuration
                 throw new InvalidDataException("workbench.processId and processStartedUtc must be supplied together with a positive PID.");
             if (workbench.RuntimePort is not null && workbench.RuntimePort is < 1 or > 65535)
                 throw new InvalidDataException("workbench.runtimePort must be an explicit local NET API port (1-65535).");
+            if (workbench.InstancePortStart is < 3500 or > 8901) // Workbench accepts NET API ports 3500-9000.
+                throw new InvalidDataException("workbench.instancePortStart must be between 3500 and 8901.");
+            if (workbench.GamePortStart is < 1024 or > 65436)
+                throw new InvalidDataException("workbench.gamePortStart must be between 1024 and 65436.");
             if (!Path.GetExtension(workbench.Executable).Equals(".exe", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("workbench.executable must be an .exe file.");
             if (workbench.AddonDirectories.Any(p => p.Contains(',')))
@@ -164,6 +170,7 @@ public sealed record Configuration
         if (config.Workbench is { } workbench)
         {
             Add("workbench.executable", workbench.Executable, true);
+            if (workbench.SharedProfileDirectory is { } profile) Add("workbench.sharedProfileDirectory", profile);
             for (var i = 0; i < workbench.AddonDirectories.Length; i++)
                 Add($"workbench.addonDirectories[{i}]", workbench.AddonDirectories[i]);
         }
@@ -190,6 +197,11 @@ public sealed record WorkbenchConfiguration
     public DateTimeOffset? ProcessStartedUtc { get; init; }
     public string[] AddonDirectories { get; init; } = [];
     public int? RuntimePort { get; init; }
+    // Named instances use the first free NET API port from here; their profile starts with a copy of these scripts.
+    public int InstancePortStart { get; init; } = 5790;
+    public string? SharedProfileDirectory { get; init; }
+    // Dedicated servers of named instances use the first free UDP port from here.
+    public int GamePortStart { get; init; } = 2101;
 }
 
 public sealed record ConfigurationLocation(string Field, string Path, string Kind, bool Exists);

@@ -214,7 +214,7 @@ public static class NativeHookUpdate
             .Append(Path.Combine(root, "src", "ReforgerMcp", "Ghidra", "ReforgerBridge.java")).Order(StringComparer.Ordinal).ToArray();
         var sources = sourcePaths.Select(p => new SourceFile(Path.GetRelativePath(root, p).Replace('\\', '/'), HashFile(p))).ToArray();
         Save("sources.json", sources); Save("inventory.json", hooks);
-        var ghidra = new GhidraProcess(config);
+        using var ghidra = new GhidraProcess(config);
         Save("run.json", new { state = "running", algorithm = "masked-function-v1", runtimeApproved = false, bridgeSha256 = HashFile(ghidra.BridgePath) });
         try
         {

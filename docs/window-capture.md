@@ -70,7 +70,7 @@ This saves the image blocks and metadata for visual review. It does not launch o
 
 ## Playback audio
 
-On x64 Windows build 20348 or later, select a configured visible window with `capture_windows` and pass its `windowId` and `seconds` (1–30, default 5) to `capture_audio`. Capture uses WASAPI process loopback. It includes the process and its descendants, so a Workbench recording can include Peer Tool clients. Record a peer separately or isolate its playback before attributing a sound to Workbench. Up to four distinct processes may be recorded concurrently. Select all windows from the same listing before starting.
+On x64 Windows build 20348 or later, select a configured visible window with `capture_windows` and pass its `windowId` and `seconds` (1â€“30, default 5) to `capture_audio`. Capture uses WASAPI process loopback. It includes the process and its descendants, so a Workbench recording can include Peer Tool clients. Record a peer separately or isolate its playback before attributing a sound to Workbench. Up to four distinct processes may be recorded concurrently. Select all windows from the same listing before starting.
 
 The server saves a 48 kHz stereo PCM16 WAV under the data directory's audio folder. Received speech may be present. The tool never opens the microphone or falls back to system-wide recording. The file remains until removed. The result includes local path, UTC start, packet and discontinuity counts, and linear full-scale peak and RMS for consecutive 100 ms intervals. Zero packets means there is no evidence of playback. WASAPI conversion may add one least significant bit of dither to silence. Check an audible positive control and timing before interpreting a mute.
 

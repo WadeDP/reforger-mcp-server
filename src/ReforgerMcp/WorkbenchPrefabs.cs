@@ -36,13 +36,13 @@ public sealed partial class WorkbenchSession
 }
 
 [McpServerToolType]
-public sealed class WorkbenchPrefabTools(WorkbenchSession session)
+public sealed class WorkbenchPrefabTools(WorkbenchInstances instances)
 {
     [McpServerTool(Name = "workbench_create_child_prefab", ReadOnly = false, Destructive = false, OpenWorld = false)]
     [Description("Create detached inherited prefab from GUID-qualified ancestorResource at new absolute .et prefabPath in an existing directory. Outside undo; does not place an entity.")]
     public async Task<object> CreateChild(int processId, string ancestorResource, string prefabPath, CancellationToken cancellationToken = default)
     {
-        try { return await session.CreateChildPrefab(processId, ancestorResource, prefabPath, cancellationToken); }
+        try { return await instances.Session(processId).CreateChildPrefab(processId, ancestorResource, prefabPath, cancellationToken); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }
 }

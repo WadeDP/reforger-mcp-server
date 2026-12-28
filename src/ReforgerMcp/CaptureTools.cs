@@ -13,7 +13,7 @@ public sealed class CaptureTools(WindowCapture capture)
     [Description("List configured Workbench/game windows; windowId expires after 5 minutes, another listing or server restart. Minimized windows cannot be captured.")]
     public object Windows()
     {
-        try { return capture.List(); }
+        try { return ToolOutput.Captures(capture.List()); }
         catch (Exception ex) when (ex is not McpException) { throw new McpException(ex.Message); }
     }
 

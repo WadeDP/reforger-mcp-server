@@ -12,7 +12,7 @@ Configure Workbench in your single `configuration.json`; see the [Workbench guid
 [Background focus suppression](docs/workbench-focus.md) automatically prevents the
 supported Qt platform from activating or raising Workbench while another app is
 foreground and suppresses explicit taskbar flashing. Manual switching remains
-available; `workbench_focus_policy` exposes status and an explicit exception switch.
+available; `workbench_policy(policy="focus")` exposes status and an explicit exception switch.
 
 [Script authorization](docs/workbench-script-authorization.md) automatically uses
 Workbench's built-in Yes to All policy for protected script operations. MCP launches
@@ -69,7 +69,8 @@ Only `workbench_open_project` launches Workbench, which loads the selected proje
 For multiple chats, agents or clients, use the explicit shared HTTP mode in the
 [shared server guide](docs/shared-server.md). Start one server and configure every
 client with its loopback URL and bearer token. Clients then connect without
-launching extra processes. Stdio remains available for one owning client; it is
+launching extra processes. Each client can work in
+[its own Workbench](docs/workbench.md#several-editors-at-once) at the same time. Stdio remains available for one owning client; it is
 never used as a fallback. Both transports expose the same tools and services.
 
 ## Tools
@@ -82,9 +83,8 @@ Start with `workbench_status`, then use `pak_search_text` for API declarations, 
 | `capture_screenshot` | Return a selected window as a PNG image plus metadata, without activating it. |
 | `capture_video` | Record [silent MP4 and a frame review page](docs/window-capture.md) for motion checks in any configured window or a complete animation preview. |
 | `capture_sequence` | Return a short sequence of window frames with native timestamps for motion inspection. |
-| `workbench_status` | Combined `workbench` process/window observations and `pak` catalogue freshness, source coverage and revision; project readiness remains unverified. |
+| `workbench_status` | Every editor with its log source and the servers/clients it started, plus `pak` catalogue freshness, source coverage and revision; project readiness remains unverified. |
 | `workbench_project_context` | Observe the actual current project and loaded/available addons, mounted paths, on-disk dependencies and local module declarations; return a token for packed/unpacked project preparation. |
-| `workbench_script_status` | Inspect native editor windows/dialogs and current compiler output/diagnostics, which may be historical. |
 | `workbench_reload_scripts` | Full native validation/reload of Game and Workbench modules; takes only `processId`. |
 | `workbench_open_project` | Directly launch an absolute `.gproj` path with configured dependency directories; refuse if Workbench is running. |
 | `workbench_animation` | [Author and export scripted object events](docs/workbench-animation.md), preview them in embedded Play and control existing cinematic scenes. |
@@ -92,7 +92,7 @@ Start with `workbench_status`, then use `pak_search_text` for API declarations, 
 | `workbench_animation_review` | Inspect selected preview times with pose readback and PNGs. |
 | `workbench_camera` | Read the open perspective view with processId. Add position, lookAt or both as [x,y,z] in metres (Y up). Restore with position and direction. Requires the [profile adapter](docs/workbench-runtime.md#profile-installation-and-net-api-enablement) and edit mode. [Screenshot workflow](skills/reforger/references/workbench-workflow.md#inspect-the-open-world-visually). |
 | `workbench_open_world` | Open one `.ent` world through the native hook; return completion or a pending operation ID. |
-| `workbench_resource_leak_assertion` | Observe or activate [process-local suppression](docs/workbench-native-reload.md#resource-leak-assertion-suppression) of the specific resource-leak popup. Automatically activated when each Workbench session becomes ready while MCP is running, and before native lifecycle/UI mutations; leak logs remain enabled. |
+| `workbench_policy` | Read or change the automatic editor policies: `focus` keeps Workbench in the [background](docs/workbench-focus.md), `scripts` answers [script permission prompts](docs/workbench-script-authorization.md), `leaks` hides the [resource-leak popup](docs/workbench-native-reload.md#resource-leak-assertion-suppression). All start automatically. |
 | `workbench_entity` | Observe a named entity and the active layer in the expected world. |
 | `workbench_query_entities` | Bounded native searches across loaded editor sources, including locked objects. |
 | `workbench_inspect_entity` | Inspect components, nested objects, arrays and effective authoring values with override provenance; obtain an edit token. |
@@ -111,20 +111,20 @@ Start with `workbench_status`, then use `pak_search_text` for API declarations, 
 | `workbench_play_status` | Observe whether the World Editor is playing on its main thread. |
 | `workbench_play` | [Start or stop Play](docs/workbench-play.md), guarded against toggling an already matching state. |
 | `workbench_runtime_setup` | Inspect setup, install the bridge into the mounted Workbench profile, or enable and persist NET API when off; verify live readiness. |
-| `workbench_runtime_status` | Observe the explicitly installed adapter and embedded Play state. |
-| `workbench_runtime_inspect` | Read a named live entity and supported reflected component fields during Play. |
-| `workbench_runtime_call` | Validate and invoke once; return its full value compactly, with receipt, timings and operationId. Read original diagnostics with `workbench_operation(details=true)`. |
-| `workbench_runtime_prepare` | Resolve a live target and compile-check typed arguments and return type; return a short-lived single-use token. |
-| `workbench_runtime_invoke` | Invoke through the game module and return supported values; correlate the receipt with logs and gameplay assertions. |
-| `workbench_operation` | Poll pending native world, entity, prefab, reload, Play, multiplayer or runtime setup operations. |
+| `workbench_runtime_inspect` | Without an entity, read whether embedded Play is running and its world; otherwise read a named live entity and supported reflected component fields during Play. |
+| `workbench_runtime_call` | Validate and invoke one method, or up to 16 `calls` in order; return full values with the script output and errors each call wrote. Read original diagnostics with `workbench_operation(details=true)`. |
+| `log_wait` | Wait until a log line, a script error or the end of a process, instead of polling. |
+| `workbench_operation` | Wait for the pending `operationId` of any Workbench tool, including UI actions. |
 | `workbench_windows` | Read visible Workbench windows, popup text and actionable buttons. |
 | `workbench_controls` | Discover accessible menus, buttons, text fields and tree rows with their current state. |
 | `workbench_window_action` | Invoke controls, set text, select/expand tree rows, toggle menus/checkboxes or close windows through native actions. |
-| `workbench_window_action_status` | Poll a queued UI action while inspecting and resolving any dialogs it opens. |
 | `pak_prepare` | Prepare configured or explicitly selected project sources, including packed and loose files, into a new revision. |
 | `pak_search` | Bounded path/type searches, including all sounds, scripts, prefabs and layouts. |
 | `pak_search_text` | Find declarations, examples, usages and resource literals. Use `query` for one search or `queries` for up to eight searches sharing one scan and bounded previews. |
 | `pak_read` | Read source/configuration text with line numbers, hash and packed/loose source identity. |
+| `script_api` | Look up classes and members: declaration, bases, derived types, modded declarations and documentation. |
+| `pak_resolve` | Show a prefab, config or layout merged with all its parents, and which file supplied each value. |
+| `addon_check` | Find broken links, wrong GUIDs, unknown classes and missing labels in an authored addon before launch. |
 | `pak_extract` | Export one selected resource with provenance, keeping its original bytes. |
 | `engine_targets` | Current executable identities and ready, stale, unavailable or missing-project state. |
 | `engine_prepare` | Start explicit preparation; return a job ID without waiting for analysis. Reuse current analysis. |

@@ -37,7 +37,7 @@ public sealed partial class WorkbenchSession
         return Start(token =>
         {
             using var process = SelectProcess();
-            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_script_status.");
+            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_status.");
             var windows = Windows(process.Id);
             RequiredWindow(windows, ResourceManager);
             RequiredWindow(windows, "Arma4WorkbenchApp.worldEditorMain");
@@ -49,7 +49,7 @@ public sealed partial class WorkbenchSession
 }
 
 [McpServerToolType]
-public sealed class WorkbenchEntityTools(WorkbenchSession session)
+public sealed class WorkbenchEntityTools(WorkbenchInstances instances)
 {
     private static async Task<object> Report(Func<Task<object>> operation)
     {
@@ -60,15 +60,15 @@ public sealed class WorkbenchEntityTools(WorkbenchSession session)
     [McpServerTool(Name = "workbench_entity", ReadOnly = true, OpenWorld = false)]
     [Description("Inspect named editor entity and active layer in exact expectedWorld; requires stopped Play.")]
     public Task<object> Inspect(int processId, string expectedWorld, string name, CancellationToken cancellationToken = default)
-        => Report(() => session.Entity("inspect", processId, expectedWorld, name, "", [0,0,0], [0,0,0], cancellationToken));
+        => Report(() => instances.Session(processId).Entity("inspect", processId, expectedWorld, name, "", [0,0,0], [0,0,0], cancellationToken));
 
     [McpServerTool(Name = "workbench_create_entity", ReadOnly = false, Destructive = false, OpenWorld = false)]
     [Description("Create uniquely named entity from class or GUID-qualified prefab in active layer of expectedWorld. position=XYZ meters; angles=XYZ Euler degrees. Requires stopped Play; unsaved undo action.")]
     public Task<object> Create(int processId, string expectedWorld, string name, string asset, float[] position, float[]? angles = null, CancellationToken cancellationToken = default)
-        => Report(() => session.Entity("create", processId, expectedWorld, name, asset, position, angles ?? [0,0,0], cancellationToken));
+        => Report(() => instances.Session(processId).Entity("create", processId, expectedWorld, name, asset, position, angles ?? [0,0,0], cancellationToken));
 
     [McpServerTool(Name = "workbench_save_prefab", ReadOnly = false, Destructive = false, OpenWorld = false)]
     [Description("Export named entity as new absolute .et prefabPath in an existing directory; does not replace the instance. Requires stopped Play/exact expectedWorld. Outside undo; may clear history or leave files on failure.")]
     public Task<object> SavePrefab(int processId, string expectedWorld, string name, string prefabPath, CancellationToken cancellationToken = default)
-        => Report(() => session.Entity("export", processId, expectedWorld, name, prefabPath, [0,0,0], [0,0,0], cancellationToken));
+        => Report(() => instances.Session(processId).Entity("export", processId, expectedWorld, name, prefabPath, [0,0,0], [0,0,0], cancellationToken));
 }

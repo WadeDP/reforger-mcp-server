@@ -8,7 +8,7 @@ using ModelContextProtocol.Server;
 namespace ReforgerMcp;
 
 [McpServerToolType]
-public sealed class MotionTools(Configuration configuration, WorkbenchSession workbench)
+public sealed class MotionTools(Configuration configuration, WorkbenchInstances instances)
 {
     [McpServerTool(Name = "workbench_animation_record", ReadOnly = false, Destructive = true, OpenWorld = false)]
     [Description("Record real game root poses for TimelineKit. export saves the recorder plus optional Workbench studio and shared player. takes lists recent local profile recordings. studio controls the in-game take browser and preview. In embedded Play with its named component, start observes a target, drop creates a temporary dynamic mesh that can affect the world, status reads progress, finish writes a profile file, cancel discards unsaved motion. Only the temporary drop is deleted. import offline converts a local take to a reusable workbench_animation clip, editable config and measured reduction errors.")]
@@ -22,7 +22,7 @@ public sealed class MotionTools(Configuration configuration, WorkbenchSession wo
         [Description("drop: world [x,y,z] in metres.")] float[]? position = null,
         float[]? angles = null, float[]? velocity = null, float[]? spin = null, float mass = 100,
         [Description("drop: mesh for dynamic-compatible assets, box or sphere for fitted stone proxies. YPR degrees, m/s, rad/s, kg.")] string shape = "mesh",
-        [Description("import: latest, $profile:RST_Motion_...txt or absolute local recording path. takes/latest use profile beside configured Workbench logs.")] string? file = null,
+        [Description("import: latest, $profile:RST_Motion_...txt or absolute local recording path. takes/latest use the profile of processId when it is a named instance, otherwise the one beside configured Workbench logs.")] string? file = null,
         string? name = null, int fromMs = 0, int? toMs = null,
         [Description("import: max position error in metres and summed Euler error in degrees. Set either to zero to retain all frames.")] float positionTolerance = 0.01f,
         float angleTolerance = 0.5f, string collision = "both",
@@ -34,14 +34,14 @@ public sealed class MotionTools(Configuration configuration, WorkbenchSession wo
         {
             if (action == "export") return Export(configuration.DataDirectory);
             if (action == "takes")
-                return Recent(Profile()).Take(30).Select(Describe).ToArray();
+                return Recent(Profile(processId)).Take(30).Select(Describe).ToArray();
             if (action == "import")
             {
                 if (file == null) throw new ArgumentException("Supply a take path or latest.");
                 if (file == "latest")
-                    file = Recent(Profile()).FirstOrDefault() ?? throw new ArgumentException("No saved Workbench takes.");
+                    file = Recent(Profile(processId)).FirstOrDefault() ?? throw new ArgumentException("No saved Workbench takes.");
                 else if (file.StartsWith("$profile:", StringComparison.Ordinal))
-                    file = InProfile(Profile(), file[9..]);
+                    file = InProfile(Profile(processId), file[9..]);
                 name ??= Path.GetFileNameWithoutExtension(file);
                 return MotionTake.Read(file, name, mesh, fromMs, toMs, positionTolerance, angleTolerance, collision, vehicle, engine).Save(configuration.DataDirectory);
             }
@@ -78,7 +78,7 @@ public sealed class MotionTools(Configuration configuration, WorkbenchSession wo
                     break;
                 default: throw new ArgumentException("Use export, takes, studio, start, drop, status, finish, cancel or import.");
             }
-            return await workbench.Runtime("call", processId.Value, null, recorder, "RST_MotionRecorderComponent",
+            return await instances.Session(processId.Value).Runtime("call", processId.Value, recorder, "RST_MotionRecorderComponent",
                 method, cancellationToken, arguments: args, returnType: "string");
         }
         catch (Exception e) when (e is not (OperationCanceledException or McpException)) { throw new McpException(e.Message); }
@@ -87,8 +87,13 @@ public sealed class MotionTools(Configuration configuration, WorkbenchSession wo
     internal static bool ValidDropResource(string asset) =>
         AnimationClip.ResourcePath(asset, "xob") || AnimationClip.ResourcePath(asset, "et");
 
-    private string Profile()
+    private string Profile(int? processId)
     {
+        if (processId is { } id && instances.Resolve(id).Managed is { } managed)
+        {
+            RuntimeAdapter.CheckPath(managed.ProfileDirectory);
+            return managed.ProfileDirectory;
+        }
         if (!configuration.LogDirectories.TryGetValue("workbench", out var logs) || Directory.GetParent(Path.TrimEndingDirectorySeparator(logs)) is not { } parent)
             throw new ArgumentException("Configure the workbench logs directory or use an absolute take path.");
         var profile = Path.Combine(parent.FullName, "profile");

@@ -6,7 +6,7 @@ The MCP automatically enables a process-local background policy after the config
 Workbench has a main window. Native tool dispatch also checks installation before
 running an editor operation. No Windows-wide foreground or taskbar settings change.
 
-`workbench_focus_policy(processId, action)` accepts `status`, `enable` and `disable`.
+`workbench_policy(policy="focus", processId, action)` accepts `status`, `enable` and `disable`.
 Status observes installation and per-API suppression counters. Disable permits an
 explicit focus-dependent exception; enable restores suppression. Neither action
 activates a window. A disabled policy survives MCP restart and remains disabled
@@ -36,7 +36,7 @@ transitions. Fullscreen Play and third-party native plugins need separate covera
 Use status counters alongside the operation's outcome and foreground observations.
 Counters count intercepted calls, including harmless show/position requests, not
 distinct prevented interruptions. They are cumulative, independently sampled and
-are not an atomic snapshot across all APIs. `workbench_script_status` includes the
+are not an atomic snapshot across all APIs. `workbench_status(processId)` includes the
 last automatic/manual policy result; use policy status for fresh counters.
 
 ## Owning implementation and evidence

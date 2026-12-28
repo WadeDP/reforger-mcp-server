@@ -8,8 +8,15 @@ using ModelContextProtocol;
 namespace ReforgerMcp;
 
 // Owns all execution of the one pinned analysis engine, including process-tree cancellation.
-public sealed class GhidraProcess(Configuration config)
+public sealed class GhidraProcess(Configuration config) : IDisposable
 {
+    // Holds memory while open, so it closes soon after the last query.
+    private static readonly TimeSpan WorkerIdle = TimeSpan.FromMinutes(3);
+    private readonly object workerGate = new();
+    private GhidraWorker? worker;
+    private Timer? idle;
+    private int activeQueries;
+
     public string BridgePath => Path.Combine(AppContext.BaseDirectory, "Ghidra", "ReforgerBridge.java");
     public void CheckRuntime()
     {
@@ -33,11 +40,73 @@ public sealed class GhidraProcess(Configuration config)
         var requestPath = Path.Combine(directory, "request.json");
         var responsePath = Path.Combine(directory, "response.json");
         await File.WriteAllTextAsync(requestPath, JsonSerializer.Serialize(request, Configuration.Json), cancellationToken);
+        if (import is null) await Query(directory, projectDirectory, requestPath, responsePath, cancellationToken);
+        else await Launch(directory, projectDirectory, import, requestPath, responsePath, progress, cancellationToken);
+        if (!File.Exists(responsePath)) throw new McpException("Ghidra did not return a result. Inspect " + directory);
+        if (new FileInfo(responsePath).Length > 1_000_000) throw new McpException("Ghidra response exceeds the result-size bound. Inspect " + directory);
+        using var response = JsonDocument.Parse(await File.ReadAllTextAsync(responsePath, cancellationToken));
+        if (!response.RootElement.GetProperty("ok").GetBoolean())
+            throw new McpException(response.RootElement.GetProperty("error").GetString() + ". Evidence: " + directory);
+        return response.RootElement.Clone();
+    }
+
+    // Callers already serialize queries. A changed project, a crash, a timeout or a cancellation replaces the worker.
+    private async Task Query(string directory, string projectDirectory, string requestPath, string responsePath, CancellationToken cancellationToken)
+    {
+        GhidraWorker current;
+        lock (workerGate)
+        {
+            if (worker is not null && (!worker.Alive || worker.Project != projectDirectory)) { worker.Dispose(); worker = null; }
+            worker ??= new(StartInfo(directory, projectDirectory, null, ["--serve"]), projectDirectory,
+                Path.Combine(directory, "console.log"), ProcessFamily.Create(), ProcessFamily.Assign);
+            current = worker;
+            activeQueries++;
+        }
+        var timer = Stopwatch.StartNew();
+        var state = "failed";
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(config.QueryTimeoutSeconds));
+        try
+        {
+            await current.Request(requestPath, responsePath, deadline.Token);
+            state = "completed";
+        }
+        catch (OperationCanceledException)
+        {
+            state = cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out";
+            Close(current); // The request may still be running inside it.
+            if (cancellationToken.IsCancellationRequested) throw;
+            throw new McpException("Ghidra exceeded the configured deadline. No retry was performed. Evidence: " + directory);
+        }
+        catch { Close(current); throw; }
+        finally
+        {
+            File.WriteAllText(Path.Combine(directory, "process.json"), JsonSerializer.Serialize(
+                new { state, elapsedSeconds = timer.Elapsed.TotalSeconds, workerLog = current.LogPath }, Configuration.Json));
+            lock (workerGate)
+            {
+                activeQueries--;
+                idle?.Dispose();
+                idle = new Timer(_ => { lock (workerGate) if (activeQueries == 0) { worker?.Dispose(); worker = null; } }, null, WorkerIdle, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    private void Close(GhidraWorker current)
+    {
+        lock (workerGate) { current.Dispose(); if (worker == current) worker = null; }
+    }
+
+    public void Dispose() { lock (workerGate) { idle?.Dispose(); worker?.Dispose(); worker = null; } }
+
+    private ProcessStartInfo StartInfo(string directory, string projectDirectory, string? import, string[] scriptArguments)
+    {
         var start = new ProcessStartInfo(Path.Combine(config.JavaHome, "bin", "java.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
-        string[] arguments = [ $"-Xmx{config.JavaHeapMegabytes}M", "-XX:ParallelGCThreads=2", "-XX:CICompilerCount=2",
+        // The periodic collection returns unused heap to Windows between queries.
+        string[] arguments = [ $"-Xmx{config.JavaHeapMegabytes}M", "-XX:ParallelGCThreads=2", "-XX:CICompilerCount=2", "-XX:G1PeriodicGCInterval=20000",
             "-Djava.system.class.loader=ghidra.GhidraClassLoader", "-Dfile.encoding=UTF8", "-Duser.language=en", "-Duser.country=US",
             "-cp", Path.Combine(config.GhidraHome, "Ghidra", "Framework", "Utility", "lib", "Utility.jar"),
             "ghidra.Ghidra", "ghidra.app.util.headless.AnalyzeHeadless", projectDirectory, "Engine" ];
@@ -46,10 +115,17 @@ public sealed class GhidraProcess(Configuration config)
             foreach (var a in new[] { "-process", "Engine.exe", "-readOnly", "-noanalysis" }) start.ArgumentList.Add(a);
         else
             foreach (var a in new[] { "-import", import, "-analysisTimeoutPerFile", config.AnalysisTimeoutSeconds.ToString(), "-max-cpu", config.AnalysisCpuCount.ToString() }) start.ArgumentList.Add(a);
-        foreach (var a in new[] { "-scriptPath", Path.GetDirectoryName(BridgePath)!, "-postScript", "ReforgerBridge.java", requestPath, responsePath,
-            "-log", Path.Combine(directory, "analysis.log") }) start.ArgumentList.Add(a);
+        foreach (var a in new[] { "-scriptPath", Path.GetDirectoryName(BridgePath)!, "-postScript", "ReforgerBridge.java" }
+            .Concat(scriptArguments).Concat(["-log", Path.Combine(directory, "analysis.log")])) start.ArgumentList.Add(a);
+        return start;
+    }
+
+    private async Task Launch(string directory, string projectDirectory, string import, string requestPath, string responsePath,
+        Action<string>? progress, CancellationToken cancellationToken)
+    {
+        var start = StartInfo(directory, projectDirectory, import, [requestPath, responsePath]);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(import is null ? config.QueryTimeoutSeconds : config.AnalysisTimeoutSeconds + 180));
+        deadline.CancelAfter(TimeSpan.FromSeconds(config.AnalysisTimeoutSeconds + 180));
         using var process = new Process { StartInfo = start };
         using var processFamily = ProcessFamily.Create();
         using var log = new StreamWriter(Path.Combine(directory, "console.log")) { AutoFlush = true };
@@ -85,13 +161,7 @@ public sealed class GhidraProcess(Configuration config)
             throw new McpException("Ghidra exceeded the configured deadline. No retry was performed. Evidence: " + directory);
         }
         Record("exited");
-        if (process.ExitCode != 0 || !File.Exists(responsePath))
-            throw new McpException($"Ghidra failed (exit {process.ExitCode}) or did not return a result. Inspect {directory}");
-        if (new FileInfo(responsePath).Length > 1_000_000) throw new McpException("Ghidra response exceeds the result-size bound. Inspect " + directory);
-        using var response = JsonDocument.Parse(await File.ReadAllTextAsync(responsePath, cancellationToken));
-        if (!response.RootElement.GetProperty("ok").GetBoolean())
-            throw new McpException(response.RootElement.GetProperty("error").GetString() + ". Evidence: " + directory);
-        return response.RootElement.Clone();
+        if (process.ExitCode != 0) throw new McpException($"Ghidra failed (exit {process.ExitCode}). Inspect {directory}");
     }
 
     // Windows closes this job handle even if the MCP host crashes, terminating its Java/native children.

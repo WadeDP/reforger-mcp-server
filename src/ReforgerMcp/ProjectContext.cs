@@ -12,12 +12,12 @@ public sealed record ProjectAddon(string Guid, string Id, string Title, string P
     bool Loaded, bool Available, bool Current, string? MountedRoot, string DeclarationState,
     string? DeclarationError, ProjectFileInfo? Declaration);
 
-public sealed class ProjectContext(WorkbenchSession session)
+public sealed class ProjectContext(WorkbenchInstances instances)
 {
     private readonly Dictionary<string, ProjectBinding> tokens = [];
     private readonly object gate = new();
     internal async Task<ProjectObservation> Observe(int processId, CancellationToken ct)
-        => (ProjectObservation)await session.ObserveProject(processId, ct);
+        => (ProjectObservation)await instances.Session(processId).ObserveProject(processId, ct);
     internal static ProjectBinding Binding(ProjectObservation observed) => new(observed.ProcessId, observed.ProcessStarted,
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(observed, Configuration.Json))));
 
@@ -62,7 +62,7 @@ public sealed class ProjectContext(WorkbenchSession session)
             addon.MountResolved ? addon.MountedRoot : null, state, error.Length == 0 ? null : error, declaration);
     }
 
-    public async Task<object> Inspect(int processId, string scope, string query, int offset, int limit, string? projectToken, CancellationToken ct)
+    public async Task<object> Inspect(int processId, string scope, string query, int offset, int limit, string? projectToken, CancellationToken ct, bool details = true)
     {
         if (scope is not ("loaded" or "available" or "all") || offset < 0 || limit is < 1 or > 100 || query.Length > 500)
             throw new ArgumentException("scope must be loaded, available or all; offset nonnegative, limit 1-100, query at most 500 characters.");
@@ -81,6 +81,16 @@ public sealed class ProjectContext(WorkbenchSession session)
         var matches = all.Where(a => (scope == "all" || scope == "loaded" && a.Loaded || scope == "available" && available.Contains((a.Guid, a.ProjectFile))) &&
             terms.All(t => (a.Guid + " " + a.Id + " " + a.Title + " " + a.ProjectFile).Contains(t, StringComparison.OrdinalIgnoreCase))).ToArray();
         var items = matches.Skip(offset).Take(limit).Select(a => { ct.ThrowIfCancellationRequested(); return Describe(a, available.Contains((a.Guid, a.ProjectFile))); }).ToArray();
+        if (!details)
+            return new { state = "observed", projectToken = token, observed.ProcessId, currentProject = all.Single(a => a.Current).ProjectFile,
+                total = matches.Length, nextOffset = offset + items.Length < matches.Length ? (int?)(offset + items.Length) : null,
+                addons = items.Select(a => ToolOutput.Compact(new
+                {
+                    a.Guid, a.Id, title = a.Title == a.Id ? null : a.Title, a.Root, loaded = scope == "loaded" ? (bool?)null : a.Loaded,
+                    dependencies = a.Declaration?.Dependencies is { Length: > 0 } needed ? needed : null,
+                    missingDependencies = a.Declaration?.Dependencies.Where(d => !all.Any(x => x.Loaded && x.Guid.Equals(d, StringComparison.OrdinalIgnoreCase))).ToArray() is { Length: > 0 } missing ? missing : null,
+                    declarationState = a.DeclarationState == "read" ? null : a.DeclarationState, a.DeclarationError
+                })).ToArray() };
         return new { state = "observed", projectToken = token, observed.ProcessId, observed.ProcessStarted,
             workbenchVersion = observed.Version, observedAt = DateTimeOffset.UtcNow,
             currentProject = all.Single(a => a.Current).ProjectFile,
@@ -99,11 +109,11 @@ public sealed class ProjectContext(WorkbenchSession session)
 public sealed class ProjectTools(ProjectContext projects)
 {
     [McpServerTool(Name = "workbench_project_context", ReadOnly = true, OpenWorld = false)]
-    [Description("Read live project, addons and mounted roots; scope=loaded|available|all, limit=1-100. Returns projectToken for pak_prepare. No adapter or Play required.")]
+    [Description("Read the live project and its addons with roots, dependencies and missingDependencies; scope=loaded|available|all, limit=1-100. query filters by name, GUID or path. Returns projectToken for pak_prepare. details=true adds declared modules, hashes, mounted roots and versions.")]
     public async Task<object> Context(int processId, string scope = "loaded", string query = "", int offset = 0, int limit = 32,
-        string? projectToken = null, CancellationToken cancellationToken = default)
+        string? projectToken = null, bool details = false, CancellationToken cancellationToken = default)
     {
-        try { return await projects.Inspect(processId, scope, query, offset, limit, projectToken, cancellationToken); }
+        try { return await projects.Inspect(processId, scope, query, offset, limit, projectToken, cancellationToken, details); }
         catch (Exception ex) when (ex is not (McpException or OperationCanceledException)) { throw new McpException(ex.Message); }
     }
 }

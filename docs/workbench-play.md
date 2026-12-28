@@ -4,7 +4,7 @@ Maintainer note: `.temp/tests/` contains optional, disposable local harnesses, e
 
 Use the same C# MCP server with any compatible client:
 
-1. Read `workbench_script_status` for the configured editor's process ID.
+1. Read `workbench_status` for the configured editor's process ID.
 2. Call `workbench_play_status(processId)` to observe its native Play flag.
 3. Call `workbench_play(action="start", processId)` or `workbench_play(action="stop", processId)`.
 4. If the result is `pending`, keep the connection and poll `workbench_operation(operationId)`. Inspect and resolve dialogs with the [window tools](workbench-windows.md); never repeat a mutation to poll it.

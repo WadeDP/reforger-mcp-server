@@ -62,6 +62,8 @@ configuration*.json
 !/tests/NativeHookUpdate/
 !/tests/WorkbenchMaintenance/
 !/tests/WorkbenchFocus/
+!/tests/WorkbenchInstances/
+!/tests/ModAnalysis/
 
 !companion/lobby2/integrations/MapDrawing/addon.gproj
 resourceDatabase.rdb

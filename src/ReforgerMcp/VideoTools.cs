@@ -6,7 +6,7 @@ using ModelContextProtocol.Server;
 namespace ReforgerMcp;
 
 [McpServerToolType]
-public sealed class VideoTools(WindowCapture capture, WorkbenchSession workbench)
+public sealed class VideoTools(WindowCapture capture, WorkbenchInstances instances)
 {
     [McpServerTool(Name = "capture_video", ReadOnly = false, Destructive = false, OpenWorld = false)]
     [Description("Record a selected Workbench/game window as silent MP4 with local frame map and HTML player. Use screenshots for static checks. Supply durationMs (250–30000) for live video, or animationSession + processId for every frame of a custom preview (silently seeks to end, leaves paused, poll workbench_operation). fps 1–60, max 1800 intervals. Optional crop [left,top,width,height] in source pixels. maxDimension 320–1920.")]
@@ -19,7 +19,7 @@ public sealed class VideoTools(WindowCapture capture, WorkbenchSession workbench
                 return await capture.Video(windowId, durationMs.Value, fps, maxDimension, crop, null, cancellationToken);
             if (durationMs.HasValue || processId is not > 0 || !Guid.TryParseExact(animationSession, "N", out _))
                 throw new ArgumentException("Supply durationMs for live video, or animationSession and processId for timeline video.");
-            return await workbench.AnimationVideo(processId.Value, animationSession, windowId, fps, maxDimension, crop, capture, cancellationToken);
+            return await instances.Session(processId.Value).AnimationVideo(processId.Value, animationSession, windowId, fps, maxDimension, crop, capture, cancellationToken);
         }
         catch (Exception e) when (e is not (OperationCanceledException or McpException)) { throw new McpException(e.Message); }
     }

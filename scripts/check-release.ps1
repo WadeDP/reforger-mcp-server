@@ -12,6 +12,8 @@ $allowed = @(
     '^tests/ToolActivity/(Program\.cs|ToolActivity\.csproj)$',
     '^tests/WorkbenchMaintenance/(Program\.cs|LiveMaintenance\.cs|LiveAuthoring\.cs|PlayCallbackChecks\.cs|RuntimeSetupChecks\.cs|WorldCallbackChecks\.cs|WorkbenchMaintenance\.csproj)$',
     '^tests/WorkbenchFocus/(Program\.cs|WorkbenchFocus\.csproj)$',
+    '^tests/WorkbenchInstances/(Program\.cs|WorkbenchInstances\.csproj)$',
+    '^tests/ModAnalysis/(Program\.cs|ModAnalysis\.csproj)$',
     '^tests/McpAcceptance/(Program\.cs|McpAcceptance\.csproj)$',
     '^tests/NativeHookUpdate/(Program\.cs|NativeHookUpdate\.csproj)$',
     '^src/ReforgerMcp/([A-Za-z0-9.]+\.(cs|csproj)|packages\.lock\.json|Ghidra/ReforgerBridge\.java)$',

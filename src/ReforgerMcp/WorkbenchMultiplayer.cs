@@ -5,6 +5,7 @@ namespace ReforgerMcp;
 
 public sealed partial class WorkbenchSession
 {
+    internal ManagedInstance? Managed { get; init; }
     private sealed record TrackedProcess(int ProcessId, DateTime StartedUtc);
     private static readonly string[] PeerSettings = ["title", "enabled", "profile", "parameters", "autoJoin", "autoReconnect", "disableTimeout", "windowed", "forceUpdate", "noFocus", "maxFPS", "width", "height", "x", "y"];
 
@@ -12,12 +13,12 @@ public sealed partial class WorkbenchSession
     {
         if (tool is not ("dedicated" or "peers")) throw new ArgumentException("tool must be dedicated or peers.");
         if (action is not ("status" or "start" or "stop" or "configure" or "get" or "set")) throw new ArgumentException("Unsupported multiplayer action.");
-        if (processId <= 0) throw new ArgumentException("processId must come from workbench_script_status.");
+        if (processId <= 0) throw new ArgumentException("processId must come from workbench_status.");
         if (action == "set" && string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Explain the reason for changing the user's current setting.");
         return Start(token =>
         {
             using var process = SelectProcess();
-            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_script_status.");
+            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_status.");
             using var verification = new NativeWorkbench.VerificationScope();
             var windows = Windows(process.Id);
             RequiredWindow(windows, ResourceManager);
@@ -89,8 +90,58 @@ public sealed partial class WorkbenchSession
             {
                 if (running) return new { state = "already_running", processId, tool, processes = owned, scope = "No launch invoked. Inspect all processes; a partially running group is not automatically repaired." };
                 if (Unsettled()) throw new InvalidOperationException("Previous launch has not been explicitly stopped. Inspect status/logs, then stop to settle its lifecycle before another start.");
+                var (port, warning) = PrepareGame();
                 SaveClaim(); // survives MCP reconnect; retain on failure/uncertainty
-                return NativeWorkbench.Execute(process, token, verification: verification, plugin: new(tool, tool == "dedicated" ? "run" : "start_peers"));
+                var started = JsonSerializer.SerializeToElement(NativeWorkbench.Execute(process, token, verification: verification,
+                    plugin: new(tool, tool == "dedicated" ? "run" : "start_peers")), Configuration.Json);
+                var result = started.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone());
+                result["game"] = new { port, instance = Managed?.Name, warning,
+                    next = "After the processes start, log_sessions() lists them with their Workbench, server link and logs." };
+                return result;
+            }
+            // Separates this launch from other editors' servers and clients. Only a named instance's own settings are changed.
+            (int? Port, string? Warning) PrepareGame()
+            {
+                string? TryRead(string from, string name)
+                {
+                    var read = JsonSerializer.SerializeToElement(NativeWorkbench.Execute(process, token, verification: verification, plugin: new(from, "get", name)), Configuration.Json);
+                    return read.GetProperty("state").GetString() == "observed" ? read.GetProperty("value").ToString() : null;
+                }
+                // -addr applies to a directly opened world; a JSON configuration defines its own port.
+                var direct = TryRead("dedicated", "world") is not null;
+                var owners = GameProcesses.UdpPorts();
+                int? Holder(int candidate) => owners.Where(o => o.Value.Contains(candidate)).Select(o => (int?)o.Key).FirstOrDefault();
+                if (Managed is not { GamePort: > 0 } instance)
+                {
+                    if (tool != "dedicated" || !direct) return (null, null);
+                    var address = MultiplayerProcess.Option(Read("parameters").GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries), "addr");
+                    var configured = int.TryParse(address?.Split(':').Last(), out var explicitPort) ? explicitPort : GameProcesses.DefaultPort;
+                    return (configured, Holder(configured) is { } other ? $"PID {other} already uses UDP port {configured}. A second server on it exits, and clients would join that process instead." : null);
+                }
+                var joins = direct;
+                if (tool == "dedicated")
+                {
+                    if (direct && Holder(instance.GamePort) is { } holder)
+                        throw new InvalidOperationException($"UDP port {instance.GamePort} of instance '{instance.Name}' is used by PID {holder}. Close that process, or reopen the instance to get another port.");
+                    Update("parameters", "server", direct ? "addr" : null);
+                }
+                // Peer Tool clients follow this instance's dedicated server; without one they keep the stock address.
+                else joins = direct && Holder(instance.GamePort) is not null;
+                var index = 0;
+                for (var i = 0; i < count; i++)
+                    if (Read($"peer.{i}.enabled").ToString().Equals("true", StringComparison.OrdinalIgnoreCase))
+                        Update($"peer.{i}.parameters", (tool == "dedicated" ? "client" : "peer") + ++index,
+                            joins && Read($"peer.{i}.autoJoin").ToString().Equals("true", StringComparison.OrdinalIgnoreCase) ? "client" : null);
+                return (joins ? instance.GamePort : null, null);
+
+                void Update(string name, string profile, string? option)
+                {
+                    var before = Read(name).GetString() ?? "";
+                    var after = GameIsolation.Apply(before, instance, profile, option, instance.GamePort);
+                    if (after == before) return;
+                    var written = JsonSerializer.SerializeToElement(NativeWorkbench.Execute(process, token, verification: verification, plugin: new(tool, "set", name, after)), Configuration.Json);
+                    if (written.GetProperty("state").GetString() != "updated") throw new InvalidOperationException($"Could not set {name} for instance '{instance.Name}'. Nothing was launched.");
+                }
             }
             if (!running && !Unsettled() && tool != "peers") return new { state = "already_stopped", processId, tool };
             tracked = tracked.Concat(owned.Values.Where(p => p.TryGetProperty("running", out var r) && r.ValueKind == JsonValueKind.True)

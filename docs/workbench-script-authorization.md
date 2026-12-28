@@ -14,7 +14,7 @@ It is broader than a LoadContainer exception. Different script names, line numbe
 and method names use the same decision. It does not authorize Windows UAC prompts
 or unrelated applications, and does not hide compiler errors or VM exceptions.
 
-`workbench_script_authorization(processId, action="status")` reads the current
+`workbench_policy(policy="scripts", processId, action="status")` reads the current
 decision. `action="allow"` activates it explicitly and reads it back. The raw
 Yes-to-All decision is `32768` (`0x8000`); `allowAll=true` is reported only after
 successful native completion/readback. Status does not change this decision.

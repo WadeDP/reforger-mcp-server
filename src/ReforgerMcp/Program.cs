@@ -25,6 +25,14 @@ try
         Console.WriteLine(JsonSerializer.Serialize(result, Configuration.Json));
         return 0; // Discovery completed; run.json explicitly requires review, never runtime approval.
     }
+    // ReforgerMcp --config <json> --watch-log <processId> [--match <regex>] [--start-line <n>] [--once]
+    if (args.Length >= 4 && args[0] == "--config" && args[2] == "--watch-log")
+    {
+        string? Value(string name) => Array.IndexOf(args, name) is > 3 and var i && i + 1 < args.Length ? args[i + 1] : null;
+        var watched = Configuration.Load(args[1]);
+        return await new ConsoleLogs(watched, new WorkbenchInstances(watched)).Watch(int.Parse(args[3]), Value("--match"), args.Contains("--once"),
+            Value("--start-line") is { } line ? int.Parse(line) : null, Console.Out, CancellationToken.None);
+    }
     var serveHttp = args.Length == 3 && args[2] == "--serve-http";
     if (args.Length < 2 || args[0] != "--config" || (args.Length != 2 && !serveHttp && !(args.Length == 4 && args[2] is "--prepare" or "--setup-runtime")))
         throw new ArgumentException("Usage: ReforgerMcp --config <json-path> [--serve-http | --setup-runtime <status|install|enable> | --prepare <target|all> | --hook-update <request.json>] | --check-config <json-path>");
@@ -53,9 +61,8 @@ try
     builder.Services.AddSingleton<PakStore>();
     builder.Services.AddSingleton<Workbench>();
     builder.Services.AddSingleton<WindowCapture>();
-    builder.Services.AddSingleton<WorkbenchSession>();
+    builder.Services.AddSingleton<WorkbenchInstances>();
     builder.Services.AddSingleton<ProjectContext>();
-    builder.Services.AddSingleton<WorkbenchWindows>();
     builder.Services.AddSingleton<ConsoleLogs>();
     builder.Services.AddSingleton<WorkbenchChoices>();
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService(sp => sp.GetRequiredService<WorkbenchChoices>());
@@ -63,12 +70,23 @@ try
     if (args.Length == 2 || serveHttp) builder.Services.AddHostedService<WorkbenchFocusMonitor>();
     if (args.Length == 2 || serveHttp)
     {
-        var mcp = builder.Services.AddMcpServer()
-            .WithTools<EngineTools>().WithTools<PakTools>().WithTools<WorkbenchTools>().WithTools<CaptureTools>().WithTools<VideoTools>().WithTools<WorkbenchScriptTools>().WithTools<WorkbenchEntityTools>().WithTools<WorkbenchTargetTools>().WithTools<WorkbenchPrefabTools>().WithTools<WorkbenchAnimationTools>().WithTools<MotionTools>().WithTools<WorkbenchRuntimeTools>().WithTools<WorkbenchRuntimeSetupTools>().WithTools<WorkbenchHistoryTools>().WithTools<WorkbenchMultiplayerTools>().WithTools<WorkbenchWindowTools>().WithTools<LogTools>().WithTools<ProjectTools>().WithTools<WorkbenchChoicesTools>().WithTools<WorkbenchExtensionTools>();
+        var mcp = builder.Services.AddMcpServer(options => options.ServerInstructions = ServerGuide.Text)
+            .WithTools<EngineTools>(ToolOutput.Json).WithTools<PakTools>(ToolOutput.Json).WithTools<WorkbenchTools>(ToolOutput.Json).WithTools<CaptureTools>(ToolOutput.Json).WithTools<VideoTools>(ToolOutput.Json).WithTools<WorkbenchScriptTools>(ToolOutput.Json).WithTools<WorkbenchEntityTools>(ToolOutput.Json).WithTools<WorkbenchTargetTools>(ToolOutput.Json).WithTools<WorkbenchPrefabTools>(ToolOutput.Json).WithTools<WorkbenchAnimationTools>(ToolOutput.Json).WithTools<MotionTools>(ToolOutput.Json).WithTools<WorkbenchRuntimeTools>(ToolOutput.Json).WithTools<WorkbenchRuntimeSetupTools>(ToolOutput.Json).WithTools<WorkbenchHistoryTools>(ToolOutput.Json).WithTools<WorkbenchMultiplayerTools>(ToolOutput.Json).WithTools<WorkbenchWindowTools>(ToolOutput.Json).WithTools<LogTools>(ToolOutput.Json).WithTools<ProjectTools>(ToolOutput.Json).WithTools<WorkbenchChoicesTools>(ToolOutput.Json).WithTools<WorkbenchExtensionTools>(ToolOutput.Json);
         if (serveHttp) mcp.WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
         else mcp.WithStdioServerTransport();
         mcp.WithRequestFilters(filters => filters.AddCallToolFilter(next =>
-            (request, token) => activityLifetime.Log!.Invoke(request, next, token)));
+            (request, token) => activityLifetime.Log!.Invoke(request, ToolOutput.ExplainArguments(next), token))
+            // A stable order keeps the client's cached prompt valid across server restarts.
+            .AddListToolsFilter(next => async (request, token) =>
+            {
+                var listed = await next(request, token);
+                listed.Tools = [.. listed.Tools.OrderBy(t => t.Name, StringComparer.Ordinal)];
+                return listed;
+            }));
+        builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>().PostConfigure(options =>
+        {
+            foreach (var tool in options.ToolCollection ?? []) tool.ProtocolTool.InputSchema = ToolOutput.Schema(tool.ProtocolTool.InputSchema);
+        });
     }
     using IHost host = webBuilder is not null ? webBuilder.Build() : ((HostApplicationBuilder)builder).Build();
     if (host is WebApplication web)
@@ -99,9 +117,9 @@ try
     {
         if (args.Length == 4 && args[2] == "--setup-runtime")
         {
-            var session = host.Services.GetRequiredService<WorkbenchSession>();
-            using var process = WorkbenchSession.SelectProcess(config);
-            var result = JsonSerializer.SerializeToElement(await session.RuntimeSetup(args[3], process.Id, CancellationToken.None), Configuration.Json);
+            var context = host.Services.GetRequiredService<WorkbenchInstances>().Resolve(null);
+            var session = context.Session;
+            var result = JsonSerializer.SerializeToElement(await session.RuntimeSetup(args[3], context.ProcessId, CancellationToken.None), Configuration.Json);
             while (result.TryGetProperty("state", out var state) && state.GetString() == "pending")
             {
                 Console.Error.WriteLine(JsonSerializer.Serialize(result, Configuration.Json));

@@ -29,7 +29,10 @@
     "addonDirectories": [
       "D:/SteamLibrary/steamapps/common/Arma Reforger/addons"
     ],
-    "runtimePort": null
+    "runtimePort": null,
+    "instancePortStart": 5790,
+    "gamePortStart": 2101,
+    "sharedProfileDirectory": "${Documents}/My Games/ArmaReforgerWorkbench/profile"
   },
   "captureExecutables": {
     "game": "D:/SteamLibrary/steamapps/common/Arma Reforger/ArmaReforgerSteam.exe",

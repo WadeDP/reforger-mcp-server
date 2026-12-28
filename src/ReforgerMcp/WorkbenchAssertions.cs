@@ -19,11 +19,11 @@ public sealed partial class WorkbenchSession
     public Task<object> ResourceLeakAssertion(string action, int processId, CancellationToken ct)
     {
         if (action is not ("status" or "suppress")) throw new ArgumentException("action must be status or suppress.");
-        if (processId <= 0) throw new ArgumentException("processId must come from workbench_script_status.");
+        if (processId <= 0) throw new ArgumentException("processId must come from workbench_status.");
         return Start(token =>
         {
             using var process = SelectProcess();
-            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_script_status.");
+            if (process.Id != processId) throw new InvalidOperationException("Workbench process changed; inspect workbench_status.");
             var editorWindows = Windows(process.Id);
             if (!editorWindows.Any(w => w.Current.AutomationId == ResourceManager))
                 throw Blocked(process, "Waiting for the Resource Manager before assertion suppression.");

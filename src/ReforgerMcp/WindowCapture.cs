@@ -10,7 +10,7 @@ using Windows.Storage.Streams;
 
 namespace ReforgerMcp;
 
-public sealed partial class WindowCapture(Configuration configuration) : IDisposable
+public sealed partial class WindowCapture(Configuration configuration, WorkbenchInstances? instances = null) : IDisposable
 {
     private readonly object gate = new();
     private readonly SemaphoreSlim captureGate = new(1, 1);
@@ -68,6 +68,9 @@ public sealed partial class WindowCapture(Configuration configuration) : IDispos
                 { unavailable.Add(new { processId = process.Id, error = ex.Message }); }
             }
         }
+        // Several editors can have clients open at once with identical titles.
+        var games = instances is null || processes.Values.All(p => p.Label == "workbench") ? [] : GameProcesses.Observe().ToDictionary(g => g.ProcessId,
+            g => (g.Role, Owner: GameProcesses.FindOwner(g, instances), g.Instance));
         CaptureNative.EnumWindowsCallback callback = (hwnd, _) =>
         {
             CaptureNative.GetWindowThreadProcessId(hwnd, out var pid);
@@ -75,6 +78,8 @@ public sealed partial class WindowCapture(Configuration configuration) : IDispos
             var id = Guid.NewGuid().ToString("N");
             var window = new CaptureWindow(id, process.Label, (int)pid, process.Path, Title(hwnd),
                 CaptureNative.IsIconic(hwnd), expires);
+            if (games.TryGetValue((int)pid, out var game))
+                window = window with { Game = new { role = game.Role, workbenchProcessId = game.Owner?.ProcessId, instance = game.Owner?.Instance ?? game.Instance } };
             try
             {
                 if (!supported) throw new InvalidOperationException("Windows Graphics Capture is unavailable.");
@@ -84,13 +89,18 @@ public sealed partial class WindowCapture(Configuration configuration) : IDispos
             { unavailable.Add(new { processId = (int)pid, title = window.Title, error = ex.Message }); }
             return true;
         };
+        CaptureWindow[] windows;
         try
         {
             if (!CaptureNative.EnumWindows(callback, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            windows = next.Values.Select(s => s.Window).ToArray();
             if (next.Count > 256) throw new InvalidOperationException("Too many eligible windows (limit 256). Close unused windows before listing again.");
             lock (gate)
             {
-                foreach (var old in selections.Values) old.Dispose();
+                // Other clients may still hold windowIds from their own listing.
+                foreach (var (id, old) in selections)
+                    if (old.Window.ExpiresAt > DateTimeOffset.UtcNow && !old.Closed && next.Count < 1024) next.Add(id, old);
+                    else old.Dispose();
                 selections = next;
             }
         }
@@ -103,11 +113,9 @@ public sealed partial class WindowCapture(Configuration configuration) : IDispos
         {
             state = configured.Count == 0 ? "not_configured" : "observed",
             supported,
-            windows = next.Values.Select(s => s.Window).ToArray(),
+            windows,
             unavailable,
-            missingExecutables = configured.Where(p => !File.Exists(p.Value)).Select(p => new { target = p.Key, executable = p.Value }).ToArray(),
-            scope = "Visible top-level windows belonging to explicitly configured executable paths, including dialogs and separate clients. " +
-                "Selections expire after five minutes, on another capture_windows call, or server restart. Minimized windows are listed but cannot be captured."
+            missingExecutables = configured.Where(p => !File.Exists(p.Value)).Select(p => new { target = p.Key, executable = p.Value }).ToArray()
         };
     }
 
@@ -118,7 +126,7 @@ public sealed partial class WindowCapture(Configuration configuration) : IDispos
     {
         if (frameCount is < 1 or > 16) throw new ArgumentException("frameCount must be 1-16.");
         if (maxDimension is < 320 or > 3840) throw new ArgumentException("maxDimension must be 320-3840 pixels.");
-        if (!await captureGate.WaitAsync(0, cancellationToken)) throw new InvalidOperationException("Window capture is busy.");
+        if (!await captureGate.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)) throw new InvalidOperationException("Window capture is busy.");
         try
         {
             Selection selected;
@@ -259,5 +267,9 @@ public sealed partial class WindowCapture(Configuration configuration) : IDispos
     }
 }
 
-public sealed record CaptureWindow(string WindowId, string Target, int ProcessId, string Executable, string Title, bool Minimized, DateTimeOffset ExpiresAt);
+public sealed record CaptureWindow(string WindowId, string Target, int ProcessId, string Executable, string Title, bool Minimized, DateTimeOffset ExpiresAt)
+{
+    // Role and owning Workbench of a game server or client.
+    public object? Game { get; init; }
+}
 public sealed record CapturedWindow(byte[] Png, object Metadata);

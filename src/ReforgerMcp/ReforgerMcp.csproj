@@ -14,7 +14,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="ToolActivity" />
     <InternalsVisibleTo Include="PakSearch" />
+    <InternalsVisibleTo Include="ModAnalysis" />
     <InternalsVisibleTo Include="WorkbenchFocus" />
+    <InternalsVisibleTo Include="WorkbenchInstances" />
     <InternalsVisibleTo Include="WorkbenchMaintenance" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

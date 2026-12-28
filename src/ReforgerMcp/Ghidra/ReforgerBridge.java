@@ -17,9 +17,25 @@ public class ReforgerBridge extends HeadlessScript {
     private int offset, limit;
     public void run() throws Exception {
         String[] args = getScriptArgs();
+        if (args.length == 1 && args[0].equals("--serve")) {
+            // One "id<TAB>request<TAB>response" line per query until the server closes stdin.
+            var input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8));
+            for (String line; (line = input.readLine()) != null; ) {
+                String[] parts = line.split("\t");
+                answer(parts[1], parts[2]);
+                System.out.println("REFORGER_BRIDGE_DONE " + parts[0]);
+                System.out.flush();
+            }
+            return;
+        }
+        answer(args[0], args[1]);
+    }
+    private String responseFile;
+    private void answer(String requestPath, String responsePath) throws Exception {
+        responseFile = responsePath;
         JsonObject response = new JsonObject();
         try {
-            request = JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();
+            request = JsonParser.parseString(Files.readString(Path.of(requestPath))).getAsJsonObject();
             if (!currentProgram.getExecutableSHA256().equalsIgnoreCase(text("sha256")))
                 throw new IllegalArgumentException("Analysis binary identity does not match request");
             offset = request.get("offset").getAsInt();
@@ -49,7 +65,7 @@ public class ReforgerBridge extends HeadlessScript {
             response.addProperty("ok", false);
             response.addProperty("error", failure.getClass().getSimpleName() + ": " + failure.getMessage());
         }
-        Files.writeString(Path.of(args[1]), gson.toJson(response), StandardCharsets.UTF_8);
+        Files.writeString(Path.of(responsePath), gson.toJson(response), StandardCharsets.UTF_8);
     }
     private String text(String key) { return request.get(key).getAsString(); }
     private void hookVtable(JsonObject out) throws Exception {
@@ -227,6 +243,7 @@ public class ReforgerBridge extends HeadlessScript {
             else out.add("nextOffset", JsonNull.INSTANCE);
         }
     }
+    private List<Map.Entry<Address,String>> definedStrings;
     private void search(JsonObject out) throws Exception {
         String query = text("query").trim();
         if (query.isEmpty() || query.length() > 200) throw new IllegalArgumentException("Search needs 1-200 characters");
@@ -235,13 +252,23 @@ public class ReforgerBridge extends HeadlessScript {
         String[] terms = query.toLowerCase(Locale.ROOT).split("\\s+");
         Page page = new Page();
         if (kind.equals("strings")) {
-            DataIterator data = currentProgram.getListing().getDefinedData(true);
-            while (data.hasNext()) {
-                monitor.checkCancelled(); Data d = data.next();
-                if (!(d.getValue() instanceof String s) || !matches(s, terms)) continue;
-                JsonObject row = at(d.getAddress()); value(row,"text",s);
+            // The program is read-only, so later searches in the same session reuse this inventory.
+            if (definedStrings == null) {
+                List<Map.Entry<Address,String>> found = new ArrayList<>();
+                DataIterator data = currentProgram.getListing().getDefinedData(true);
+                while (data.hasNext()) {
+                    monitor.checkCancelled(); Data d = data.next();
+                    if (d.getValue() instanceof String s) found.add(Map.entry(d.getAddress(), s));
+                }
+                definedStrings = found;
+            }
+            for (Map.Entry<Address,String> defined : definedStrings) {
+                monitor.checkCancelled();
+                String s = defined.getValue();
+                if (!matches(s, terms)) continue;
+                JsonObject row = at(defined.getKey()); value(row,"text",s);
                 JsonArray refs = new JsonArray(); int count = 0;
-                ReferenceIterator it = currentProgram.getReferenceManager().getReferencesTo(d.getAddress());
+                ReferenceIterator it = currentProgram.getReferenceManager().getReferencesTo(defined.getKey());
                 while (it.hasNext()) {
                     monitor.checkCancelled(); Reference r = it.next(); count++;
                     if (refs.size() < 8) {
@@ -336,7 +363,7 @@ public class ReforgerBridge extends HeadlessScript {
                 String codeHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(codeBytes));
                 // Each query saves its complete result in a separate evidence directory.
                 // Signatures and line counts can differ between analysis runs.
-                Path codeFile = Path.of(getScriptArgs()[1]).resolveSibling("decompilation.c");
+                Path codeFile = Path.of(responseFile).resolveSibling("decompilation.c");
                 Files.write(codeFile, codeBytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
                 out.addProperty("codeArtifact", "decompilation.c");
                 out.addProperty("codeSha256", codeHash);

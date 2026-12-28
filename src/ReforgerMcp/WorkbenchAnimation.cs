@@ -8,7 +8,7 @@ using ModelContextProtocol.Server;
 namespace ReforgerMcp;
 
 [McpServerToolType]
-public sealed class WorkbenchAnimationTools(Configuration configuration, WorkbenchSession workbench, WindowCapture capture)
+public sealed class WorkbenchAnimationTools(Configuration configuration, WorkbenchInstances instances, WindowCapture capture)
 {
     [McpServerTool(Name = "workbench_animation", ReadOnly = false, Destructive = true, OpenWorld = false)]
     [Description("create saves an immutable clip, Game scripts and an editable .conf with .meta. Reuse player and definition once per addon, then select the resource per anchor. read returns its spec. Embedded Play: check compiles the generated clip with the Game module, status returns camera and live poses. play or seek with clip starts one local visual preview. Use its session for pause/resume/seek/replay/stop (restores targets, removes meshes). Silent seek takes ms. Or supply scene for native CinematicEntity status/play/pause/stop, which can run authored game events.")]
@@ -35,7 +35,7 @@ public sealed class WorkbenchAnimationTools(Configuration configuration, Workben
             var command = AnimationCommand.Validate(action, clip, session, ms, origin, scene);
             var data = clip == null ? null : AnimationClip.Read(root, clip);
             if (data != null && ms > data.DurationMs) throw new ArgumentException("Seek exceeds clip duration.");
-            return await workbench.Animation(processId.Value, command, data, cancellationToken);
+            return await instances.Session(processId.Value).Animation(processId.Value, command, data, cancellationToken);
         }
         catch (Exception e) when (e is not (OperationCanceledException or McpException)) { throw new McpException(e.Message); }
     }
@@ -50,7 +50,7 @@ public sealed class WorkbenchAnimationTools(Configuration configuration, Workben
             if (times is not { Length: >= 1 and <= 6 } || times.Any(t => t is < 0 or > 3600000) ||
                 maxDimension is < 320 or > 1600 || !Guid.TryParseExact(session, "N", out _))
                 throw new ArgumentException("Use the active session, 1–6 valid times in ms and maxDimension 320–1600.");
-            return (CallToolResult)await workbench.ReviewAnimation(processId, session, windowId, times, maxDimension, capture, cancellationToken);
+            return (CallToolResult)await instances.Session(processId).ReviewAnimation(processId, session, windowId, times, maxDimension, capture, cancellationToken);
         }
         catch (Exception e) when (e is not (OperationCanceledException or McpException)) { throw new McpException(e.Message); }
     }

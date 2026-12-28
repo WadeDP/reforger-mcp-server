@@ -197,17 +197,17 @@ var adapter = JsonSerializer.SerializeToElement(new
     resultJson = JsonSerializer.Serialize(new { called = true, value = longValue }),
     error = "", errorLine = 0
 });
-var stored = new RuntimeResult("invoked", 123, null, "receipt", "string", JsonSerializer.SerializeToElement(longValue), true,
+var stored = new RuntimeResult("invoked", 123, "receipt", "string", JsonSerializer.SerializeToElement(longValue), true,
     new { prepareMs = 1, compileMs = 1, invokeMs = 2, serverMs = 10 }, 10, adapter, "scope", false);
 var compact = JsonSerializer.SerializeToElement(stored.Present("operation"));
 var detailed = JsonSerializer.SerializeToElement(stored.Present("operation", true));
 Check(compact.GetProperty("returned").GetString() == longValue && !compact.TryGetProperty("adapter", out _), "compact response retains full Unicode/escaped long result once");
-Check(compact.GetProperty("target").GetProperty("method").GetString() == "Method" &&
-    compact.GetProperty("completion").GetString() == "synchronous_call_only", "compact identity and completion semantics preserved");
+Check(compact.GetProperty("operationId").GetString() == "operation" && !compact.TryGetProperty("receipt", out _), "compact response names the operation that holds the diagnostics");
 Check(detailed.GetProperty("adapter").GetProperty("resultJson").GetString() == adapter.GetProperty("resultJson").GetString() &&
-    detailed.GetProperty("receipt").GetString() == compact.GetProperty("receipt").GetString(), "detailed projection preserves original diagnostics and receipt");
+    detailed.GetProperty("receipt").GetString() == "receipt", "detailed projection preserves original diagnostics and receipt");
 Check(JsonSerializer.SerializeToElement((stored with { Details = true }).Present("operation")).TryGetProperty("adapter", out _), "explicit details survives operation polling");
-Check(JsonSerializer.SerializeToElement((stored with { State = "compile_rejected" }).Present("operation")).TryGetProperty("adapter", out _), "non-success diagnostics remain full by default");
+Check(JsonSerializer.SerializeToElement((stored with { State = "compile_rejected" }).Present("operation")) is var refused && refused.GetProperty("state").GetString() == "compile_rejected" && refused.GetProperty("invocationAttempted").GetBoolean() &&
+    !refused.TryGetProperty("adapter", out _) && JsonSerializer.SerializeToElement((stored with { State = "compile_rejected" }).Present("operation", details: true)).TryGetProperty("adapter", out _), "failure is compact and keeps full diagnostics under details");
 Check(!JsonSerializer.SerializeToElement(stored.Present("operation")).TryGetProperty("adapter", out _), "reading details never mutates the stored default presentation");
 
 var capped = Path.Combine(root, "cap");

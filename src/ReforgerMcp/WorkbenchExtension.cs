@@ -44,10 +44,10 @@ public sealed partial class WorkbenchSession
 }
 
 [McpServerToolType]
-public sealed class WorkbenchExtensionTools(WorkbenchSession session)
+public sealed class WorkbenchExtensionTools(WorkbenchInstances instances)
 {
     [McpServerTool(Name = "workbench_load_extension", ReadOnly = false, Destructive = false, OpenWorld = false)]
-    [Description("Load an explicitly selected absolute x64 DLL with expectedSha256 and call entryPoint using the int(const wchar_t*) ABI on the Workbench editor thread. entryPoint defaults to RST_WorkbenchExtensionStart_v1; use the selected DLL's documented export. Executes native code/dependencies and inherits MCP's Yes to All script policy. specification is passed verbatim (up to 767 UTF-16 units). Refuses an already-resident DLL name. No automatic unload/retry; restart Workbench preserving authored work to change builds. Poll workbench_operation and verify extension evidence separately.")]
+    [Description("Load an absolute x64 DLL, verified by expectedSha256, and call entryPoint (int(const wchar_t*)) on the Workbench editor thread. Runs native code with script permissions already accepted. specification is passed verbatim, up to 767 UTF-16 units. A DLL name that is already loaded is refused, and there is no unload: restart Workbench to change builds. A returned call does not prove that the extension worked.")]
     public Task<object> Load(int processId, string filePath, string expectedSha256, string specification = "", string entryPoint = "RST_WorkbenchExtensionStart_v1", CancellationToken cancellationToken = default)
-        => session.LoadExtension(processId, filePath, expectedSha256, specification, cancellationToken, entryPoint);
+        => instances.Session(processId).LoadExtension(processId, filePath, expectedSha256, specification, cancellationToken, entryPoint);
 }

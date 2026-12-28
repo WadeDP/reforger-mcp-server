@@ -35,31 +35,37 @@ internal static class MultiplayerProcess
             var executable = QueryFullProcessImageName(local, 0, path, ref length) ? path.ToString() : null;
             if (exit != 259) return new("exited", (int)pid, started, false, exit, executable);
             var (args, error) = Arguments(local);
-            string? Option(string key)
-            {
-                string? value = null;
-                for (var i = 0; i < args.Length; i++)
-                    if (args[i].Equals("-" + key, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) value = args[++i];
-                    else if (args[i].StartsWith("-" + key + "=", StringComparison.OrdinalIgnoreCase)) value = args[i][(key.Length + 2)..];
-                return value;
-            }
-            string? root = null;
-            if (error is null)
-            {
-                var profile = Option("profile") ?? "ArmaReforger";
-                root = Option("logsDir") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", profile, "logs");
-                if (!Path.IsPathFullyQualified(root)) root = null;
-            }
-            var sessions = root is not null && Directory.Exists(root)
-                ? Directory.EnumerateDirectories(root, "logs_*").Where(p => Math.Abs((Directory.GetCreationTimeUtc(p) - started).TotalSeconds) <= 15)
-                    .Where(p => File.Exists(Path.Combine(p, "console.log"))).Select(Path.GetFileName).OfType<string>().Take(8).ToArray() : [];
+            var root = error is null ? LogRoot(args) : null;
+            var sessions = Sessions(root, started);
             return new("running", (int)pid, started, true, null, executable, Redact(args), root, sessions,
                 error ?? "Log directory inferred from this process's command line; candidate sessions were created within 15 seconds of process creation. Confirm their startup header and connection events; they are not proven process-to-log bindings.");
         }
         finally { CloseHandle(local); }
     }
 
-    private static (string[], string?) Arguments(nint process)
+    // The engine uses the last value of a repeated option.
+    internal static string? Option(string[] args, string key)
+    {
+        string? value = null;
+        for (var i = 0; i < args.Length; i++)
+            if (args[i].Equals("-" + key, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && !args[i + 1].StartsWith('-')) value = args[++i];
+            else if (args[i].StartsWith("-" + key + "=", StringComparison.OrdinalIgnoreCase)) value = args[i][(key.Length + 2)..];
+        return value;
+    }
+
+    internal static string? LogRoot(string[] args)
+    {
+        var root = Option(args, "logsDir") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", Option(args, "profile") ?? "ArmaReforger", "logs");
+        return Path.IsPathFullyQualified(root) ? root : null;
+    }
+
+    // Sessions created around the process start, closest first.
+    internal static string[] Sessions(string? root, DateTime started) => root is null || !Directory.Exists(root) ? [] :
+        Directory.EnumerateDirectories(root, "logs_*").Select(p => (Path: p, Distance: Math.Abs((Directory.GetCreationTimeUtc(p) - started).TotalSeconds)))
+            .Where(p => p.Distance <= 15 && File.Exists(Path.Combine(p.Path, "console.log"))).OrderBy(p => p.Distance)
+            .Select(p => Path.GetFileName(p.Path)).Take(8).ToArray();
+
+    internal static (string[], string?) Arguments(nint process)
     {
         const int capacity = 131072;
         var buffer = Marshal.AllocHGlobal(capacity);

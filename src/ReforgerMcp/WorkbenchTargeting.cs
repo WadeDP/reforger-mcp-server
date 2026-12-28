@@ -99,7 +99,7 @@ public sealed partial class WorkbenchSession
             {
                 foreach (var expired in editObservations.Where(x => x.Value.Expires < DateTime.UtcNow).Select(x => x.Key).ToArray()) editObservations.Remove(expired);
                 if (editObservations.Count >= 128) editObservations.Remove(editObservations.Keys.First());
-                editToken = Guid.NewGuid().ToString("N");
+                editToken = WorkbenchInstances.NewId(processId);
                 editObservations.Add(editToken, new(processId, process.StartTime.ToUniversalTime().Ticks, expectedWorld, id,
                     component, action, result, DateTime.UtcNow.AddMinutes(2), path, property, prefabDefinition));
             }
@@ -109,7 +109,6 @@ public sealed partial class WorkbenchSession
                 editScope = prefabDefinition ? "prefab_definition" : "world_instance", path, property, containerInherited = result.ContainerInherited,
                 inActiveSubscene = (int)(id >> 61) == result.ActiveSubscene,
                 editToken, editTokenLifetimeSeconds = 120,
-                valueMeaning = "Native authoring serialization, not live script state. serializedValue preserves authoring text; resolvedValue includes schema defaults; supplyingAncestor is the assigning resource path when provenanceState is resolved; localOverride means assignment on the selected editScope, rather than its ancestors. supportedActions describes type support; world, lock and freshness guards still apply.",
                 total = result.Total, offset, nextOffset = offset + limit < result.Total ? offset + limit : (int?)null,
                 items = result.Rows.Select(r => action is "components" or "objects"
                     ? (object)new { index = r.Layer, r.Name, r.ClassName, r.TextTruncated }
@@ -282,13 +281,13 @@ public sealed partial class WorkbenchSession
 }
 
 [McpServerToolType]
-public sealed class WorkbenchTargetTools(WorkbenchSession session)
+public sealed class WorkbenchTargetTools(WorkbenchInstances instances)
 {
     [McpServerTool(Name = "workbench_edit_entity", ReadOnly = false, Destructive = true, OpenWorld = false)]
     [Description("Edit inspected world instance or opened prefab according to editToken scope; unsaved undo action. Token consumed before dispatch. Locked/stale targets and inherited entry deletion are unsupported.")]
     public async Task<object> Edit(string editToken, [Description("set|clear: property key, typed JSON value for set. add_component: class key; remove_component: observed component index. insert_object: class key/insertion index; remove_object: local entry index; both require objects token. insert_value|remove_value: properties token/property key/entry index; insertion takes typed value.")] string action, string? key = null, [Description("Typed JSON; value-array set uses array. Native bool arrays use 0/1. Empty entries and embedded commas unsupported.")] JsonElement? value = null, int component = -1, int index = -1, CancellationToken cancellationToken = default)
     {
-        try { return await session.EditEntity(editToken, action, key, value, component, cancellationToken, index); }
+        try { return await instances.ForId(editToken).Session.EditEntity(editToken, action, key, value, component, cancellationToken, index); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }
     [McpServerTool(Name = "workbench_inspect_entity", ReadOnly = true, OpenWorld = false)]
@@ -297,14 +296,14 @@ public sealed class WorkbenchTargetTools(WorkbenchSession session)
         int offset = 0, int limit = 100, [Description("Up to 8 {property,index} object steps; index=-1 for single object, otherwise zero-based array index.")] WorkbenchPropertyPath[]? path = null, string? property = null, CancellationToken cancellationToken = default)
     {
         if (section is not ("components" or "properties" or "objects")) throw new McpException("section must be components, properties or objects.");
-        try { return await session.QueryEntities(processId, expectedWorld, offset, limit, cancellationToken, section, entityId, component, path: path, property: property); }
+        try { return await instances.Session(processId).QueryEntities(processId, expectedWorld, offset, limit, cancellationToken, section, entityId, component, path: path, property: property); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }
     [McpServerTool(Name = "workbench_save_prefab_definition", ReadOnly = false, Destructive = true, OpenWorld = false)]
     [Description("Save all pending definitions in the opened prefab document using exact prefabResource/rootEntityId from workbench_open_prefab; not a world save.")]
     public async Task<object> SavePrefabDefinition(int processId, string prefabResource, string rootEntityId, CancellationToken cancellationToken = default)
     {
-        try { return await session.QueryEntities(processId, prefabResource, 0, 1, cancellationToken, "save_definition", rootEntityId, prefabDefinition: true); }
+        try { return await instances.Session(processId).QueryEntities(processId, prefabResource, 0, 1, cancellationToken, "save_definition", rootEntityId, prefabDefinition: true); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }
 
@@ -314,7 +313,7 @@ public sealed class WorkbenchTargetTools(WorkbenchSession session)
         int offset = 0, int limit = 100, [Description("Up to 8 {property,index} object steps; index=-1 for single object, otherwise zero-based array index.")] WorkbenchPropertyPath[]? path = null, string? property = null, CancellationToken cancellationToken = default)
     {
         if (section is not ("components" or "properties" or "objects")) throw new McpException("section must be components, properties or objects.");
-        try { return await session.QueryEntities(processId, prefabResource, offset, limit, cancellationToken, section, rootEntityId, component, path: path, property: property, prefabDefinition: true); }
+        try { return await instances.Session(processId).QueryEntities(processId, prefabResource, offset, limit, cancellationToken, section, rootEntityId, component, path: path, property: property, prefabDefinition: true); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }
 
@@ -324,7 +323,7 @@ public sealed class WorkbenchTargetTools(WorkbenchSession session)
         string? nameContains = null, string? className = null, string? prefabPath = null, int? subscene = null, int? layer = null,
         bool? locked = null, int scanLimit = 4096, CancellationToken cancellationToken = default)
     {
-        try { return await session.QueryEntities(processId, expectedWorld, offset, limit, cancellationToken,
+        try { return await instances.Session(processId).QueryEntities(processId, expectedWorld, offset, limit, cancellationToken,
             nameContains: nameContains, className: className, prefabPath: prefabPath, subscene: subscene, layer: layer, locked: locked, scanLimit: scanLimit); }
         catch (Exception e) when (e is not (McpException or OperationCanceledException)) { throw new McpException(e.Message); }
     }

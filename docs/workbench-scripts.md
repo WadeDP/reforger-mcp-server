@@ -4,7 +4,7 @@ Maintainer note: `.temp/tests/` contains optional, disposable local harnesses, e
 
 Use the existing `workbench.executable` configuration. No scripted bridge, communication server, installed DLL, Java or Ghidra is required at runtime.
 
-1. Call `workbench_script_status`; confirm the intended project with the capture tools. Window titles alone do not verify project identity.
+1. Call `workbench_status(processId)`; confirm the intended project with the capture tools. Window titles alone do not verify project identity.
 2. Save source files and resolve dirty editor tabs/dialogs. Leave Workbench idle.
 3. Pass the returned `processId` to `workbench_reload_scripts`.
 
@@ -18,7 +18,7 @@ Reload is supported only for the exact Workbench **1.8.0.13** and Qt **6.8.3** b
 
 ## Results and recovery
 
-For reload, `reloaded` means the full native routine returned success on the verified main thread. `reload_failed` means it returned false, which can indicate a validation error or editor veto; inspect native logs and `workbench_script_status`. The result includes thread IDs, elapsed time, temporary-allocation cleanup, and foreground observations sampled approximately every 5 ms. Sampling is evidence, not proof that no shorter transition occurred. Separate game clients are unaffected.
+For reload, `reloaded` means the full native routine returned success on the verified main thread. `reload_failed` means it returned false, which can indicate a validation error or editor veto; inspect native logs and `workbench_status(processId)`. The result includes thread IDs, elapsed time, temporary-allocation cleanup, and foreground observations sampled approximately every 5 ms. Sampling is evidence, not proof that no shorter transition occurred. Separate game clients are unaffected.
 
 Accessible status diagnostics respect the UI's filters/expansion and may omit entries. Output is bounded to 32,769 characters; diagnostic output to 200 cells of 2,000 characters each. Historical status output is never treated as proof of a new operation. Native reload failures can be investigated in the current Workbench log; they do not trigger a separate menu-based validation.
 
@@ -26,7 +26,7 @@ Reload can reset runtime/editor state. The reload routine does not save or disca
 
 A native callback normally releases its two 4-KiB allocations, unwind registration and event handles after Qt destroys the queued event. If completion becomes uncertain, these resources stay alive rather than freeing executing code. A target-owned named event blocks further native reloads, even after the MCP server restarts. Inspect logs/dialogs and restart Workbench before trying again if the original server cannot finish cleanup. Process exit releases retained resources. There is no automatic retry or force-reset command.
 
-Native execution has a 180-second completion deadline and 190-second outer wait; adapter threads have 5-second waits. After 500 ms an unfinished reload returns `pending` with `operationId`. Pending responses include bounded `dialogInspection` with observed prompt text and button IDs, or an explicit inspection-unavailable reason. Decide any response using the [window tools](workbench-windows.md#dialogs-during-pending-operations), then use the returned `poll` call on the same connection; no button is chosen automatically. Cancellation cannot undo a dispatched call. A blocked accessibility observation retains its operation lock until the provider returns if the caller times out.
+Native execution has a 180-second completion deadline and 190-second outer wait; adapter threads have 5-second waits. After 20 seconds, or when a dialog appears, an unfinished reload returns `pending` with `operationId`. Pending responses include bounded `dialogInspection` with observed prompt text and button IDs, or an explicit inspection-unavailable reason. Decide any response using the [window tools](workbench-windows.md#dialogs-during-pending-operations), then use the returned `poll` call on the same connection; no button is chosen automatically. Cancellation cannot undo a dispatched call. A blocked accessibility observation retains its operation lock until the provider returns if the caller times out.
 
 ## Code and verification
 

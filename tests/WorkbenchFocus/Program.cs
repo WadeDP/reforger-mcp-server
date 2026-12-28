@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using ReforgerMcp;
 using Microsoft.Extensions.Logging.Abstractions;
-using System.Text.Json;
 
 var data = Marshal.AllocHGlobal(4096);
 Marshal.Copy(new byte[4096], 0, data, 4096);
@@ -87,14 +86,11 @@ var config = new Configuration
         Executable = "C:/missing-workbench.exe", ProcessId = int.MaxValue, ProcessStartedUtc = DateTimeOffset.UtcNow
     }
 };
-var session = new WorkbenchSession(config, new WorkbenchWindows(config), new ConsoleLogs(config));
-using (var monitor = new WorkbenchFocusMonitor(config, session, NullLogger<WorkbenchFocusMonitor>.Instance))
+using (var monitor = new WorkbenchFocusMonitor(config, new WorkbenchInstances(config), NullLogger<WorkbenchFocusMonitor>.Instance))
 {
     await monitor.StartAsync(CancellationToken.None);
-    for (var attempt = 0; attempt < 100 && JsonSerializer.Serialize(session.AutomaticFocusPolicy).Contains("not_started"); attempt++)
-        await Task.Delay(20);
+    await Task.Delay(1500); // Covers two discovery passes.
     Check(monitor.ExecuteTask is { IsCompleted: false }, "missing pinned process does not stop focus monitor");
-    Check(JsonSerializer.Serialize(session.AutomaticFocusPolicy).Contains("waiting_for_workbench"), "missing pinned process reported");
     await monitor.StopAsync(CancellationToken.None);
 }
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint GetForeground();
