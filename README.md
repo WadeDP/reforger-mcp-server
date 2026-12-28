@@ -5,7 +5,7 @@ see [tool activity logging](docs/tool-activity.md).
 
 A standalone Windows 10 (build 19041+) x64 C# MCP server for Arma Reforger modding: launch Workbench, capture selected editor/game windows, search installed PAK assets, export and search script source, and inspect native engine code. It uses one C# PAK reader, **one Ghidra backend** for native code and **Windows Graphics Capture** for screenshots. No model API, Python service, provider selection, or fallback chain.
 
-Current capability: directly launch Workbench, open worlds and reload scripts through version-checked native calls on the editor thread, inspect and operate accessible menus, buttons, dialog text fields and folder trees, and capture editor/game windows; catalogue PAKs, prepare a versioned text store, search paths and readable script/resource contents, read text and extract selected resources; prepare/search installed Windows native executables and retrieve function code/context. Standalone validation, arbitrary custom-widget manipulation, arbitrary standalone game control, arbitrary memory/function injection, resource conversion and mod repacking are not implemented.
+Current capability: directly launch Workbench, open worlds and reload scripts through version-checked native calls on the editor thread, inspect and operate accessible menus, buttons, dialog text fields and folder trees, and capture editor/game windows; catalogue PAKs, prepare a versioned index, search paths and readable script/resource contents, read text and extract selected resources; prepare/search installed Windows native executables and retrieve function code/context. Standalone validation, arbitrary custom-widget manipulation, arbitrary standalone game control, arbitrary memory/function injection, resource conversion and mod repacking are not implemented.
 
 Configure Workbench in your single `configuration.json`; see the [Workbench guide](docs/workbench.md). Workbench launch itself needs no Ghidra, Java or scripted bridge.
 
@@ -106,6 +106,7 @@ Start with `workbench_status`, then use `pak_search_text` for API declarations, 
 | `workbench_create_entity` | Create a root entity from a class or GUID-qualified prefab through the owning native API. |
 | `workbench_save_prefab` | Export a named entity to a new `.et` prefab and return its GUID-qualified resource name. |
 | `workbench_multiplayer_status` | Inspect live dedicated/Peer Tool settings, processes and candidate logs. |
+| `test_server` | [Run an addon in a windowless dedicated server](docs/workbench-multiplayer.md#test-server) while you keep editing it. |
 | `workbench_multiplayer` | [Start/stop dedicated servers and peers](docs/workbench-multiplayer.md) through their existing plugin functions. |
 | `workbench_multiplayer_setting` | Read or deliberately change one live setting, preserving other options. |
 | `workbench_play_status` | Observe whether the World Editor is playing on its main thread. |

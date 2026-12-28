@@ -1,12 +1,15 @@
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace ReforgerMcp;
 
 public sealed record PakIdentity(string Source, string Archive, long Length, long LastWriteUtcTicks, string Sha256);
-public sealed record PakText(string EntryId, string Sha256, long Offset, int Length, string? TextError);
+public sealed record PakText(string EntryId, string Sha256, int Length, string? TextError);
 public sealed record PakSnapshot(int Format, string Revision, DateTimeOffset PreparedAt,
     Dictionary<string, string> Roots, List<PakIdentity> Archives, List<PakEntry> Entries, List<PakText> TextFiles)
 {
@@ -14,22 +17,31 @@ public sealed record PakSnapshot(int Format, string Revision, DateTimeOffset Pre
     public List<LooseIdentity> LooseFiles { get; init; } = [];
     public ProjectBinding? Project { get; init; }
     public ProjectAddon[] Addons { get; init; } = [];
+    private Dictionary<string, PakEntry>? textEntries;
+    // Where each readable text is stored, by entry ID.
+    internal Dictionary<string, PakEntry> TextEntries()
+    {
+        if (textEntries is not null) return textEntries;
+        var ids = TextFiles.Select(t => t.EntryId).ToHashSet();
+        return textEntries = Entries.Select(e => (e.Id, Entry: e)).Where(e => ids.Contains(e.Id)).ToDictionary(e => e.Id, e => e.Entry);
+    }
 }
 public sealed record LooseIdentity(string Source, string Path, long Length, long LastWriteUtcTicks, string Sha256);
 public sealed record PakPointer(string Revision, string ManifestSha256);
 public sealed record PakReadRequest(string EntryId, int Offset = 0, int Limit = 20);
 
-// Owns all PAK operations and derived files. A revision becomes visible only after a complete
-// catalogue and byte-preserving text store have been saved. No partial or stale fallback.
+// Owns all PAK operations and derived files. A catalogue is an index only: text is read from the
+// installed archives when it is needed, so nothing the game already stores is copied. A revision
+// becomes visible only after its complete index has been saved. No partial or stale fallback.
 public sealed class PakStore(Configuration config, ProjectContext? projects = null)
 {
     private static readonly TimeSpan QueueWait = TimeSpan.FromSeconds(30);
     private readonly SemaphoreSlim gate = new(1);
     internal Action? ScanReadForTesting { get; set; }
     private PakSnapshot? cached;
-    // Offsets whose stored text matched its hash, for as long as the store file itself is unchanged.
-    private (string Path, long Length, long Ticks) verifiedContent;
-    private System.Collections.Concurrent.ConcurrentDictionary<long, byte> verifiedTexts = new();
+    // Entries of one revision whose text matched its hash. Freshness checks cover every later change.
+    private string? verifiedRevision;
+    private ConcurrentDictionary<string, byte> verifiedTexts = new();
     private PakPointer? cachedPointer;
     // Resource source formats, not compiled textures, models, audio or terrain tiles.
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -38,10 +50,12 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         ".json", ".xml", ".txt", ".styles", ".imageset", ".acp", ".sig", ".afm", ".smap",
         ".gamemat", ".physmat", ".ct", ".ptc", ".agf", ".agr", ".ast", ".bt", ".pap"
     };
-    private const long MaxTextStore = 8L * 1024 * 1024 * 1024;
     private string Store => Path.Combine(config.DataDirectory, "paks");
     private string Current => Path.Combine(Store, "current.json");
     private string RevisionDirectory(string revision) => Path.Combine(Store, revision);
+    private const string ManifestName = "manifest.json.gz";
+    private static readonly JsonSerializerOptions OldManifestJson = new(Configuration.Json) { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Skip };
+    private static readonly JsonSerializerOptions ManifestJson = new(Configuration.Json) { WriteIndented = false, IgnoreReadOnlyProperties = true };
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     private static string HashFile(string path)
     {
@@ -159,14 +173,17 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         var pointer = JsonSerializer.Deserialize<PakPointer>(File.ReadAllText(Current), Configuration.Json)
             ?? throw new InvalidDataException("Invalid PAK pointer.");
         if (!Guid.TryParseExact(pointer.Revision, "N", out _)) throw new InvalidDataException("Invalid PAK revision.");
-        var path = Path.Combine(RevisionDirectory(pointer.Revision), "manifest.json");
+        var path = Path.Combine(RevisionDirectory(pointer.Revision), ManifestName);
+        if (!File.Exists(path) && File.Exists(Path.Combine(RevisionDirectory(pointer.Revision), "manifest.json")))
+            throw new InvalidDataException("Content catalogue upgrade required; run pak_prepare.");
         NoLinks(path);
         if (cached is null || cachedPointer != pointer)
         {
             if (HashFile(path) != pointer.ManifestSha256) throw new InvalidDataException("PAK manifest damaged; run pak_prepare.");
             using var file = Open(path);
-            cached = JsonSerializer.Deserialize<PakSnapshot>(file, Configuration.Json) ?? throw new InvalidDataException("Invalid PAK manifest.");
-            if (cached.Format != 4 || cached.TextFiles is null || cached.Revision != pointer.Revision) throw new InvalidDataException("Content catalogue upgrade required; run pak_prepare.");
+            using var json = new GZipStream(file, CompressionMode.Decompress);
+            cached = JsonSerializer.Deserialize<PakSnapshot>(json, ManifestJson) ?? throw new InvalidDataException("Invalid PAK manifest.");
+            if (cached.Format != 5 || cached.TextFiles is null || cached.Revision != pointer.Revision) throw new InvalidDataException("Content catalogue upgrade required; run pak_prepare.");
             cachedPointer = pointer;
         }
         if (revision is not null && revision != cached.Revision) throw new InvalidOperationException("PAK revision changed; restart the search.");
@@ -183,8 +200,42 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         Fresh(snapshot, ct);
         return result;
     }
+    // Reads catalogued text from the installed files, for any number of parallel readers.
+    // The hash is compared on the first read of each entry in a revision.
+    internal sealed class TextSource : IDisposable
+    {
+        private readonly PakSnapshot snapshot;
+        private readonly Dictionary<string, PakEntry> entries;
+        private readonly ConcurrentDictionary<string, byte> verified;
+        private readonly ConcurrentDictionary<string, Lazy<SafeFileHandle>> files = new(StringComparer.OrdinalIgnoreCase);
+        public TextSource(PakStore store, PakSnapshot snapshot)
+        {
+            this.snapshot = snapshot;
+            entries = snapshot.TextEntries();
+            if (store.verifiedRevision != snapshot.Revision) { store.verifiedRevision = snapshot.Revision; store.verifiedTexts = new(); }
+            verified = store.verifiedTexts;
+        }
+        public byte[] Read(PakText text, CancellationToken ct)
+        {
+            var entry = entries[text.EntryId];
+            var bytes = entry.Storage == "loose" ? ReadLoose(Output(snapshot.LooseRoots[entry.Source], entry.Path))
+                : PakArchive.Read(Handle(Path.Combine(snapshot.Roots[entry.Source], entry.Archive)), entry, ct);
+            if (!verified.ContainsKey(text.EntryId))
+            {
+                if (Hash(bytes) != text.Sha256) throw new InvalidDataException("Source text changed; run pak_prepare: " + text.EntryId);
+                verified.TryAdd(text.EntryId, 0);
+            }
+            return bytes;
+        }
+        private SafeFileHandle Handle(string path) => files.GetOrAdd(path, p => new(() =>
+        {
+            NoLinks(p);
+            return File.OpenHandle(p, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
+        })).Value;
+        public void Dispose() { foreach (var file in files.Values) if (file.IsValueCreated) file.Value.Dispose(); }
+    }
     // Offline analysis over one catalogue revision, built on the same verified text as the searches.
-    internal sealed class Corpus(PakStore store, PakSnapshot snapshot, FileStream content)
+    internal sealed class Corpus(PakStore store, PakSnapshot snapshot, TextSource content, CancellationToken ct)
     {
         private static readonly object scriptsGate = new();
         public string Revision => snapshot.Revision;
@@ -193,18 +244,7 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         public ILookup<string, PakText> Paths => store.paths ??= Texts.ToLookup(t => t.EntryId[PathStart(t.EntryId)..], StringComparer.OrdinalIgnoreCase);
         public void Source(string? source) => ValidateSource(snapshot, source);
         public string Text(PakText text) => PakArchive.Text(Bytes(text));
-        public byte[] Bytes(PakText text)
-        {
-            var bytes = new byte[text.Length];
-            for (int read = 0; read < bytes.Length;)
-            {
-                int n = RandomAccess.Read(content.SafeFileHandle, bytes.AsSpan(read), text.Offset + read);
-                if (n == 0) throw new EndOfStreamException("Truncated text store.");
-                read += n;
-            }
-            if (Hash(bytes) != text.Sha256) throw new InvalidDataException("Text store changed; run pak_prepare: " + text.EntryId);
-            return bytes;
-        }
+        public byte[] Bytes(PakText text) => content.Read(text, ct);
         // Only scripts in their proper place count, not reference copies packed elsewhere in a mod.
         // Archives with more scripts are closer to the original game data than mods that copy parts of it.
         public int Rank(string entryId) => ArchiveScripts.GetValueOrDefault(entryId[..PathStart(entryId)]);
@@ -239,10 +279,8 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
     internal Task<T> Analyze<T>(string? revision, CancellationToken ct, Func<Corpus, T> action) => Run(() => Task.Run(() => Checked(revision, ct, s =>
     {
         if (analyzed != s.Revision) { scripts = null; paths = null; archiveScripts = null; analyzed = s.Revision; }
-        var path = Path.Combine(RevisionDirectory(s.Revision), "content.bin");
-        NoLinks(path);
-        using var content = Open(path);
-        return action(new(this, s, content));
+        using var content = new TextSource(this, s);
+        return action(new(this, s, content, ct));
     }), ct), ct);
 
     private static object Summary(PakSnapshot s, string directory, int? reusedArchives = null) => new
@@ -264,7 +302,7 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         textCoverage = s.TextFiles.GroupBy(p => Path.GetExtension(p.EntryId)).Select(g => new
         { extension = g.Key, searchable = g.Count(p => p.TextError is null), excluded = g.Count(p => p.TextError is not null) }).ToArray(),
         supportedTextExtensions = TextExtensions.Order().ToArray(),
-        textStore = Path.Combine(directory, "content.bin"), manifest = Path.Combine(directory, "manifest.json"),
+        manifest = Path.Combine(directory, ManifestName),
         extensions = s.Entries.GroupBy(e => e.Extension).OrderByDescending(g => g.Count())
             .Select(g => new { extension = g.Key, count = g.Count() }).ToArray(),
         freshness = "Source sets, sizes and times checked per operation; loose text candidates rehashed. Searched content hashes verified. Disk bytes only; no unsaved buffers, inheritance resolution or effective override precedence."
@@ -289,47 +327,55 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
     }, ct);
 
     // The catalogue being replaced, as a source of unchanged archives. Null when absent or damaged.
-    private sealed class Superseded(PakSnapshot snapshot, string contentPath)
+    private sealed class Superseded(PakSnapshot snapshot)
     {
         private readonly Dictionary<string, PakIdentity> archives = snapshot.Archives
             .GroupBy(a => Path.GetFullPath(Path.Combine(snapshot.Roots[a.Source], a.Archive)), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         private readonly ILookup<(string, string), PakEntry> entries = snapshot.Entries.Where(e => e.Storage == "pak").ToLookup(e => (e.Source, e.Archive));
         public Dictionary<string, PakText> Texts { get; } = snapshot.TextFiles.ToDictionary(t => t.EntryId);
-        public string Revision => snapshot.Revision;
-        public string ContentPath => contentPath;
         public (PakIdentity Identity, IEnumerable<PakEntry> Entries)? Archive(string path, long length, long ticks) =>
             archives.TryGetValue(Path.GetFullPath(path), out var a) && a.Length == length && a.LastWriteUtcTicks == ticks
                 ? (a, entries[(a.Source, a.Archive)]) : null;
+    }
+    // Format 4 kept a copy of all text beside a plain index. Its index is still a valid record of
+    // unchanged archives, which saves hashing every installed archive once more.
+    private PakSnapshot? FormatFour()
+    {
+        if (!File.Exists(Current) || JsonSerializer.Deserialize<PakPointer>(File.ReadAllText(Current), Configuration.Json) is not { } pointer ||
+            !Guid.TryParseExact(pointer.Revision, "N", out _)) return null;
+        var path = Path.Combine(RevisionDirectory(pointer.Revision), "manifest.json");
+        if (!File.Exists(path)) return null;
+        NoLinks(path);
+        if (HashFile(path) != pointer.ManifestSha256) throw new InvalidDataException("PAK manifest damaged.");
+        using var file = Open(path);
+        return JsonSerializer.Deserialize<PakSnapshot>(file, OldManifestJson) is { Format: 4, TextFiles: not null } snapshot && snapshot.Revision == pointer.Revision
+            ? snapshot : throw new InvalidDataException("Unsupported catalogue format.");
     }
     private Superseded? Previous(CancellationToken ct)
     {
         try
         {
-            var snapshot = Load(null, ct);
-            var content = Path.Combine(RevisionDirectory(snapshot.Revision), "content.bin");
-            NoLinks(content);
-            return File.Exists(content) ? new(snapshot, content) : null;
+            return FormatFour() is { } old ? new(old) : new(Load(null, ct));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or JsonException or ArgumentException or UnauthorizedAccessException)
         { return null; }
     }
-    private static byte[]? Stored(FileStream content, PakText text)
+    // Only the current revision is ever read, so every other one is left over from an earlier
+    // preparation, an interrupted one included. Folders holding anything else are kept.
+    private void RemoveCatalogues(string? keep)
     {
-        if (text.Offset < 0 || text.Length is < 0 or > PakArchive.MaxPayload || text.Offset > content.Length - text.Length) return null;
-        var bytes = new byte[text.Length];
-        content.Position = text.Offset;
-        content.ReadExactly(bytes);
-        return Hash(bytes) == text.Sha256 ? bytes : null;
+        foreach (var directory in Directory.EnumerateDirectories(Store))
+            if (Path.GetFileName(directory) is var name && name != keep && Guid.TryParseExact(name, "N", out _)) RemoveCatalogue(directory);
     }
-    // Only the catalogue this preparation replaced. It is derived data and its revision is already refused.
-    private void Retire(string revision)
+    private static void RemoveCatalogue(string directory)
     {
         try
         {
-            var directory = RevisionDirectory(revision);
             NoLinks(directory);
-            foreach (var name in new[] { "content.bin", "manifest.json" }) File.Delete(Path.Combine(directory, name));
+            string[] own = [ManifestName, "manifest.json", "content.bin"];
+            if (Directory.EnumerateFileSystemEntries(directory).Any(e => !own.Contains(Path.GetFileName(e)))) return;
+            foreach (var name in own) File.Delete(Path.Combine(directory, name));
             Directory.Delete(directory);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
@@ -425,70 +471,40 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
                 if (entries.Count > 2_000_000) throw new InvalidDataException("Catalogue exceeds two million entries.");
             }
             var textFiles = new List<PakText>();
-            var stored = new Dictionary<string, (long Offset, int Length)>();
-            using var previousContent = previous is null ? null : Open(previous.ContentPath);
             var looseHashes = looseIdentities.ToDictionary(f => (f.Source, f.Path), f => f.Sha256);
-            await using (var content = new FileStream(Path.Combine(directory, "content.bin"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            foreach (var entry in entries.Where(e => TextExtensions.Contains(e.Extension)))
             {
-                foreach (var entry in entries.Where(e => TextExtensions.Contains(e.Extension)))
+                ct.ThrowIfCancellationRequested();
+                if (entry.OriginalBytes > PakArchive.MaxPayload || entry.StoredBytes > PakArchive.MaxPayload)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (entry.OriginalBytes > PakArchive.MaxPayload || entry.StoredBytes > PakArchive.MaxPayload)
-                    {
-                        textFiles.Add(new(entry.Id, "", 0, 0, "Exceeds 64 MiB read limit."));
-                        continue;
-                    }
-                    if (entry.Storage == "pak" && reusable.TryGetValue(entry.Id, out var known))
-                    {
-                        if (known.TextError is not null) { textFiles.Add(known with { EntryId = entry.Id }); continue; }
-                        if (stored.TryGetValue(known.Sha256, out var kept))
-                        { textFiles.Add(new(entry.Id, known.Sha256, kept.Offset, kept.Length, null)); continue; }
-                        // Damaged stored text is never carried over; it is read from the archive again.
-                        if (Stored(previousContent!, known) is { } copy)
-                        {
-                            if (content.Position + copy.Length > MaxTextStore)
-                                throw new InvalidDataException("Text store exceeds 8 GiB; narrow the prepared source scope.");
-                            stored.Add(known.Sha256, (content.Position, copy.Length));
-                            textFiles.Add(new(entry.Id, known.Sha256, content.Position, copy.Length, null));
-                            await content.WriteAsync(copy, ct);
-                            continue;
-                        }
-                    }
-                    var bytes = entry.Storage == "pak" ? PakArchive.Read(streams[(entry.Source, entry.Archive)], entry, ct)
-                        : ReadLoose(Output(looseRoots[entry.Source], entry.Path));
-                    var hash = Hash(bytes);
-                    if (entry.Storage == "loose" && hash != looseHashes[(entry.Source, entry.Path)])
-                        throw new InvalidOperationException("Loose text changed during preparation: " + entry.Id);
-                    try { PakArchive.Text(bytes); }
-                    catch (Exception ex) when (ex is DecoderFallbackException or InvalidDataException)
-                    {
-                        textFiles.Add(new(entry.Id, hash, 0, 0, ex.Message));
-                        continue;
-                    }
-                    if (!stored.TryGetValue(hash, out var location))
-                    {
-                        if (content.Position + bytes.Length > MaxTextStore)
-                            throw new InvalidDataException("Text store exceeds 8 GiB; narrow the prepared source scope.");
-                        location = (content.Position, bytes.Length);
-                        await content.WriteAsync(bytes, ct);
-                        stored.Add(hash, location);
-                    }
-                    textFiles.Add(new(entry.Id, hash, location.Offset, location.Length, null));
+                    textFiles.Add(new(entry.Id, "", 0, "Exceeds 64 MiB read limit."));
+                    continue;
                 }
+                if (entry.Storage == "pak" && reusable.TryGetValue(entry.Id, out var known)) { textFiles.Add(known with { EntryId = entry.Id }); continue; }
+                var bytes = entry.Storage == "pak" ? PakArchive.Read(streams[(entry.Source, entry.Archive)], entry, ct)
+                    : ReadLoose(Output(looseRoots[entry.Source], entry.Path));
+                var hash = Hash(bytes);
+                if (entry.Storage == "loose" && hash != looseHashes[(entry.Source, entry.Path)])
+                    throw new InvalidOperationException("Loose text changed during preparation: " + entry.Id);
+                string? error = null;
+                try { PakArchive.Text(bytes); }
+                catch (Exception ex) when (ex is DecoderFallbackException or InvalidDataException) { error = ex.Message; }
+                textFiles.Add(new(entry.Id, hash, error is null ? bytes.Length : 0, error));
             }
-            var snapshot = new PakSnapshot(4, revision, DateTimeOffset.UtcNow,
+            var snapshot = new PakSnapshot(5, revision, DateTimeOffset.UtcNow,
                 roots, identities, entries, textFiles) { LooseRoots = looseRoots, LooseFiles = looseIdentities, Project = binding, Addons = addons };
             Fresh(snapshot, ct);
-            var manifest = Path.Combine(directory, "manifest.json");
-            await Save(manifest, snapshot, ct);
+            var manifest = Path.Combine(directory, ManifestName);
+            await using (var output = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var packed = new GZipStream(output, CompressionLevel.Fastest))
+                await JsonSerializer.SerializeAsync(packed, snapshot, ManifestJson, ct);
             var pointer = new PakPointer(revision, HashFile(manifest));
             var temp = Path.Combine(Store, revision + ".pointer.tmp");
             await Save(temp, pointer, ct);
             ct.ThrowIfCancellationRequested();
             File.Move(temp, Current, true);
             cached = snapshot; cachedPointer = pointer;
-            previousContent?.Dispose();
-            if (previous is not null) Retire(previous.Revision);
+            RemoveCatalogues(revision);
             return Summary(snapshot, directory, reusedArchives);
         }
         catch
@@ -496,6 +512,7 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
             // No old revision is silently restored after a failed explicit refresh.
             if (File.Exists(Current)) File.Delete(Current);
             cached = null; cachedPointer = null;
+            RemoveCatalogue(directory);
             throw;
         }
         finally { foreach (var stream in streams.Values) stream.Dispose(); }
@@ -665,13 +682,7 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         var items = queries.Select(_ => new List<TextHit>()).ToArray();
         var totals = new int[queries.Length];
         int searched = 0, excluded = 0;
-        var contentPath = Path.Combine(RevisionDirectory(s.Revision), "content.bin");
-        NoLinks(contentPath);
-        using var content = File.OpenHandle(contentPath, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
-        long contentLength = RandomAccess.GetLength(content);
-        var contentIdentity = (contentPath, contentLength, File.GetLastWriteTimeUtc(contentPath).Ticks);
-        if (verifiedContent != contentIdentity) { verifiedContent = contentIdentity; verifiedTexts = new(); }
-        var checkedTexts = verifiedTexts;
+        using var content = new TextSource(this, s);
         var selected = s.TextFiles.Where(e =>
             (source is null || e.EntryId.StartsWith(source + "/", StringComparison.Ordinal)) && Match(e.EntryId, paths)).ToArray();
         var excludedExamples = selected.Where(d => d.TextError is not null).Take(5)
@@ -679,13 +690,13 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         excluded = selected.Count(d => d.TextError is not null);
         var documents = selected.Where(d => d.TextError is null).ToArray();
         searched = documents.Length;
-        var groups = documents.GroupBy(d => (d.Offset, d.Length, d.Sha256)).ToArray();
+        var groups = documents.GroupBy(d => d.Sha256).ToArray();
         var indexes = groups.Select((g, i) => (g.Key, Index: i)).ToDictionary(x => x.Key, x => x.Index);
         var counts = new int[groups.Length][];
         // Large UTF-8 documents also allocate decoded/normalized text. Keep their peak
         // overlap bounded while all eight workers remain available for ordinary files.
         using var largeDocuments = new SemaphoreSlim(2);
-        // The corpus handle is read-only and shared; positioned reads never share a cursor.
+        // Archive handles are read-only and shared; positioned reads never share a cursor.
         // Workers retain counts only. Preview text is collected later in catalogue order.
         try
         {
@@ -704,7 +715,7 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         foreach (var document in documents)
         {
             ct.ThrowIfCancellationRequested();
-            var local = counts[indexes[(document.Offset, document.Length, document.Sha256)]];
+            var local = counts[indexes[document.Sha256]];
             var skips = new int[queries.Length];
             var takes = new int[queries.Length];
             for (int q = 0; q < queries.Length; q++)
@@ -727,23 +738,8 @@ public sealed class PakStore(Configuration config, ProjectContext? projects = nu
         int[] ScanDocumentCore(PakText document, int[]? skips, int[]? takes)
         {
             ct.ThrowIfCancellationRequested();
-            if (document.Offset < 0 || document.Length < 0 || document.Length > PakArchive.MaxPayload || document.Offset > contentLength - document.Length)
-                throw new InvalidDataException("Invalid text store range; run pak_prepare: " + document.EntryId);
-            var bytes = new byte[document.Length];
-            int read = 0;
-            while (read < bytes.Length)
-            {
-                ct.ThrowIfCancellationRequested();
-                int n = RandomAccess.Read(content, bytes.AsSpan(read), document.Offset + read);
-                if (n == 0) throw new EndOfStreamException("Truncated text store.");
-                read += n;
-                ScanReadForTesting?.Invoke();
-            }
-            if (!checkedTexts.ContainsKey(document.Offset))
-            {
-                if (Hash(bytes) != document.Sha256) throw new InvalidDataException("Text store changed; run pak_prepare: " + document.EntryId);
-                checkedTexts.TryAdd(document.Offset, 0);
-            }
+            var bytes = content.Read(document, ct);
+            ScanReadForTesting?.Invoke();
             var text = PakArchive.Text(bytes).Replace("\r\n", "\n").Replace('\r', '\n');
             var found = new int[queries.Length];
             if (!text.AsSpan().ContainsAny(candidates)) return found;

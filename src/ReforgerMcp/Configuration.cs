@@ -57,6 +57,8 @@ public sealed record Configuration
                 Executable = ResolvePath(config.Workbench.Executable, directory, "workbench.executable"),
                 SharedProfileDirectory = config.Workbench.SharedProfileDirectory is null ? null :
                     ResolvePath(config.Workbench.SharedProfileDirectory, directory, "workbench.sharedProfileDirectory"),
+                ServerExecutable = config.Workbench.ServerExecutable is null ? null :
+                    ResolvePath(config.Workbench.ServerExecutable, directory, "workbench.serverExecutable"),
                 AddonDirectories = (config.Workbench.AddonDirectories ?? throw new InvalidDataException("workbench.addonDirectories must be an array."))
                     .Select(p => ResolvePath(p, directory, "workbench.addonDirectories")).ToArray()
             }
@@ -202,6 +204,8 @@ public sealed record WorkbenchConfiguration
     public string? SharedProfileDirectory { get; init; }
     // Dedicated servers of named instances use the first free UDP port from here.
     public int GamePortStart { get; init; } = 2101;
+    // Diagnostic server for test_server; by default the one Steam installs beside the tools.
+    public string? ServerExecutable { get; init; }
 }
 
 public sealed record ConfigurationLocation(string Field, string Path, string Kind, bool Exists);

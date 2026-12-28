@@ -1,0 +1,9 @@
+MetaFileClass {
+ Name "{C4A7CD5AE6FA1203}UI/layouts/RST_MotionStudio.layout"
+ Configurations {
+  LayoutResourceClass PC {
+  }
+  LayoutResourceClass HEADLESS : PC {
+  }
+ }
+}

@@ -135,6 +135,8 @@ public sealed class Workbench(Configuration configuration, WorkbenchInstances? m
             start.ArgumentList.Add("-profile");
             start.ArgumentList.Add(instance.Directory);
         }
+        // Script errors in Play go to the log instead of a dialog that stops the editor.
+        start.ArgumentList.Add(GameErrorDialogs.NoThrow);
         return start;
     }
 

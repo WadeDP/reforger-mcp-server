@@ -30,6 +30,14 @@ Other editors are not changed. Their start result has a `warning` when the port 
 
 `-addr` and a value for `-client` are undocumented in the stock plugins. They were found in the 1.9.0.42 executable and confirmed on 2026-12-28 with two editors, two servers and two clients at the same time; `-bindPort` had no effect on a `-server` launch.
 
+## Script error dialogs
+
+Diagnostic builds stop behind a modal dialog on each script error (`Virtual machine exception`, `We have Error() Check stated Line!`). A stopped server drops its clients. Every start through these tools therefore adds `-nothrow` to the live server and client parameters, and named or tool-launched Workbenches get it too: the error is still written to `console.log`. `GameErrorDialogs.cs` answers Ignore for servers and clients started any other way. It is woken by a window event, ignores Workbench, and took 0.14 seconds in the live test.
+
+## Test server
+
+`test_server(action="start", projectPath, world?, parameters?, maxMinutes?)` starts `ArmaReforgerServerDiag.exe` without a window, editor or dialog, on the first free UDP port from 2301, with its own profile in `<dataDirectory>/test-servers/<port>`. It returns `running` when the server is online, or `compile_failed` with the errors, and ends the server after `maxMinutes` (15). At most four run at once. `workbench.serverExecutable` is only needed when the server is not installed beside the tools. A server survives a restart of the MCP server, but then has no time limit; `action="stop"` still recognizes it.
+
 ## Settings
 
 `workbench_multiplayer_setting(tool, processId, field)` reads one live field. Add `value` and a meaningful `reason` to change it while the group is stopped. Values are strings, decimal integers, or `true`/`false`. These updates affect the loaded instance; the adapter does not write registry settings. Workbench's own dialogs may later persist the instance normally.

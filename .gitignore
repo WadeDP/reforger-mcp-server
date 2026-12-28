@@ -68,3 +68,8 @@ configuration*.json
 !companion/lobby2/integrations/MapDrawing/addon.gproj
 resourceDatabase.rdb
 /work
+# Embedded in the server build; everything else with these extensions stays private.
+!src/ReforgerMcp/MotionRecorder.et
+!src/ReforgerMcp/MotionRecorder.et.meta
+!src/ReforgerMcp/RST_MotionStudio.layout.meta
+!src/ReforgerMcp/chimeraInputCommon.conf.meta

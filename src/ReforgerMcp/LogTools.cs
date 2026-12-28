@@ -18,7 +18,7 @@ public sealed class LogTools(ConsoleLogs logs, WorkbenchInstances instances)
     public object Sessions(string? source = null, int limit = 10) => Report(() => source is null ? new { sources = logs.Labels(), running = GameProcesses.Report(instances, logs) } : logs.Sessions(source, limit));
 
     [McpServerTool(Name = "log_read", ReadOnly = true, OpenWorld = false)]
-    [Description("Read console.log of processId (a running Workbench, server or client) or of a source label from log_sessions. scope=latest starts at the newest script compilation; session reads all; tail only the last lines. Filters ignore case; regex is opt-in. nextLine continues as startLine with the same session and filters; revision pins the same content while paging. limit=1-200, 24 KB per page.")]
+    [Description("Read console.log of processId (a Workbench, server or client; servers and clients also after they ended) or of a source label from log_sessions. scope=latest starts at the newest script compilation; session reads all; tail only the last lines. Filters ignore case; regex is opt-in. nextLine continues as startLine with the same session and filters; revision pins the same content while paging. limit=1-200, 24 KB per page.")]
     public object Read(string? source = null, int? processId = null, string? session = null, string scope = "latest", int cycleOffset = 0,
         string? severity = null, string? category = null, string? query = null, bool regex = false,
         int startLine = 1, int limit = 80, string? revision = null, CancellationToken cancellationToken = default)

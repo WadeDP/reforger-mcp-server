@@ -27,8 +27,8 @@ public sealed partial class ConsoleLogs(Configuration config, WorkbenchInstances
     {
         if ((source is null) == (processId is null)) throw new ArgumentException("Supply either source or processId.");
         if (source is not null) return source;
-        using var process = Process.GetProcessById(processId!.Value);
-        if (GameProcesses.IsGame(process.ProcessName)) return GameProcesses.LogSourcePrefix + processId;
+        using var process = Running(processId!.Value);
+        if (process is null || GameProcesses.IsGame(process.ProcessName)) return GameProcesses.LogSourcePrefix + processId;
         return WorkbenchSource(process) ?? throw new InvalidOperationException($"PID {processId} is not a running Workbench, server or client with a known log. Use a source label from log_sessions.");
     }
 

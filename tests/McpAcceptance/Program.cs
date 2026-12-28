@@ -13,7 +13,7 @@ workbench_window_action workbench_open_project workbench_terminate workbench_ope
 workbench_reload_scripts workbench_operation workbench_policy
 workbench_dynamic_choices workbench_reference_choices workbench_load_extension workbench_create_entity workbench_entity workbench_query_entities workbench_inspect_entity workbench_edit_entity
 workbench_open_prefab workbench_inspect_prefab workbench_save_prefab_definition workbench_create_child_prefab workbench_save_prefab
-workbench_save_world workbench_history workbench_history_status workbench_play workbench_play_status workbench_multiplayer
+workbench_save_world workbench_history workbench_history_status workbench_play workbench_play_status test_server workbench_multiplayer
 workbench_multiplayer_status workbench_multiplayer_setting workbench_runtime_setup workbench_runtime_inspect
 workbench_runtime_call
 """.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -29,7 +29,7 @@ if (args is ["--self-test"])
     Check(!Verdict.SemanticOk(JsonSerializer.SerializeToElement(new { state = "failed" })));
     Check(!Verdict.SemanticOk(JsonSerializer.SerializeToElement(new { data = new { ok = false } })));
     Check(!Verdict.SemanticOk(JsonSerializer.SerializeToElement(new { state = "pending" })));
-    Check(names.Length == 63 && names.Distinct().Count() == 63);
+    Check(names.Length == 64 && names.Distinct().Count() == 64);
     Console.WriteLine("10 acceptance-gate regression checks passed."); return 0;
 }
 if (args.Length != 2) throw new ArgumentException("Usage: McpAcceptance <configuration.json> <new evidence directory> OR --self-test");

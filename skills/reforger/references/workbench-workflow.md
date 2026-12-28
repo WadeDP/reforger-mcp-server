@@ -88,6 +88,41 @@ Build C#/Java tooling with its owning build system. For saved Enforce scripts, u
 
 Play uses a saved, clean world and existing settings. After compilation passes, choose the tests the change needs; simple changes may need no live test. Batch related checks and note deferred coverage. Use live Play for runtime behavior/data and in-game UI, with the relevant authority and peers. A successful dispatch or running process is not a passing test. UI verification follows the [UI workflow](ui-workflow.md). Report blocked verification explicitly.
 
+### Choose the test world
+
+Use the base game's `{96A8AF57260A7392}worlds/MP/MpTest/MpTest.ent` unless the test needs something it lacks. It is small and has a game mode, factions, loadouts and spawn points. Measured on 2026-12-28, one reload, Play and stop took 7 seconds there and 24 on Everon, with 1.4 GB instead of 2.3 GB of editor memory.
+
+- To place your own entities, make a small world in the test addon whose `.ent` holds only `SubScene { Parent "{96A8AF57260A7392}worlds/MP/MpTest/MpTest.ent" }`, and put the entities in `<World>_Layers/default.layer`. Do not start from an empty world: without the managers above, game components log errors of their own.
+- `MpTest_Basic` and `MpTest_Empty` have no game mode, so players cannot join properly.
+- `MpTest` has no AI world and no large terrain. Use Everon, Arland or the mission's own world for AI navigation, long distances, terrain or radio range, map and location data, streaming, performance, or when that world is what is being tested. Say which reason applies, and return to `MpTest` afterwards.
+
+### Work while a test runs
+
+`test_server(action="start", projectPath)` runs the saved addon in a windowless dedicated server, without an editor or dialogs. It compiles scripts once at start, so you can go on editing and reloading the same addon in your Workbench while it runs. It is also the fastest compile check: about 1.5 seconds without an editor.
+
+Measured with a 60-second test and three script changes: 94 seconds one after another, 80 with the test in a second Workbench, 72 with `test_server`. With eight changes it was 136 against 77. `test_server` used the fewest calls and 0.7 GB, against 1.4 GB for another Workbench.
+
+1. **Make the test run itself.** In the test addon, start it only when `System.IsCLIParam("myTest")` is true and print one unique result line, such as `MYTEST PASS` or `MYTEST FAIL <reason>`. End with `GetGame().RequestClose()`.
+2. **Start it** with `world` and `parameters=["-myTest"]`. Fix `scriptErrors` before going on.
+3. **Continue with other work.** Nothing needs watching: the result stays in the log. Do not spend a subagent on waiting.
+4. **Collect it** at the next natural pause with `log_wait(processId, query="MYTEST", startLine=1)`, which also works after the server has closed, and always before reporting the work as done. Its `scriptErrors` list what broke on the way.
+
+| Situation | Do this |
+| --- | --- |
+| Test longer than about 20 seconds, and the next work does not depend on it | Overlap them. |
+| The result decides what to build next, or the next change replaces the code under test | Wait for it. |
+| Several independent tests | Start up to four servers at once, if about 0.7 GB each is free. |
+| The next work changes prefabs, layouts or worlds the test uses | Wait, or test [a separate copy](#two-editors-on-one-addon): resources load when first used, unlike scripts. |
+| The test needs a screen, input, sound, a local player or editor tools | Use Play in your Workbench. If it is long, open a separate copy as a second instance. |
+
+A pass applies to the version the server started with. If you changed the tested code meanwhile, run the test again on the final version.
+
+### Error dialogs
+
+Servers, clients and named Workbenches started by these tools use `-nothrow`: script errors go to the log and the game continues. For servers and clients started by hand, the MCP server answers the error dialog with Ignore. So no dialog does not mean no error: always read `scriptErrors` or the log.
+
+`Dedicated server is not correctly configured to connect to the BI backend` comes from the base game on every local dedicated server when a script asks for a player's identity. Ignore it there. The identity is then empty, so code that stores data by player identity needs a fallback for local tests.
+
 ### Logs
 
 Read a log with `log_read(processId)`. Use `log_sessions(source)` only for older sessions.
@@ -117,7 +152,7 @@ Every action already returns its final state, so do not confirm it with a status
 | When does a delayed effect, a mission start or a player join happen? | `log_wait(processId, query, startLine=<nextLine of the action>)`. If nothing prints it, add a temporary `Print` with a unique word. |
 | Is the new editor ready? | `workbench_runtime_setup(action="wait")` |
 | Is a `pending` action finished? | Call its `poll` tool once. It holds the request until something changes. |
-| What happens during a long test, while I do other work? | The background watch below |
+| What was the result of a long test? | [Work while a test runs](#work-while-a-test-runs), or the background watch below |
 
 A status call is right in four cases: at the start of a task with unknown state, after someone else may have changed the editor, after an uncertain or failed result, and before a step that would be harmful in the wrong state.
 

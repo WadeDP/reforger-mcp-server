@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace ReforgerMcp;
 
@@ -119,14 +120,38 @@ public static class PakArchive
 
     public static byte[] Read(Stream stream, PakEntry entry, CancellationToken ct)
     {
+        CheckRange(entry, stream.Length, ct);
+        stream.Position = entry.Offset;
+        var stored = new byte[entry.StoredBytes];
+        stream.ReadExactly(stored);
+        return Decode(entry, stored, ct);
+    }
+
+    // Positioned read for parallel searches: a shared handle has no cursor to race on.
+    public static byte[] Read(SafeFileHandle file, PakEntry entry, CancellationToken ct)
+    {
+        CheckRange(entry, RandomAccess.GetLength(file), ct);
+        var stored = new byte[entry.StoredBytes];
+        for (int read = 0; read < stored.Length;)
+        {
+            int n = RandomAccess.Read(file, stored.AsSpan(read), entry.Offset + read);
+            if (n == 0) throw new EndOfStreamException("Truncated PAK payload: " + entry.Id);
+            read += n;
+        }
+        return Decode(entry, stored, ct);
+    }
+
+    private static void CheckRange(PakEntry entry, long length, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         if (entry.StoredBytes is < 0 or > MaxPayload || entry.OriginalBytes is < 0 or > MaxPayload)
             throw new InvalidDataException($"Payload exceeds {MaxPayload} byte limit: {entry.Id}");
         if (entry.Compression is not (0 or 262)) throw new InvalidDataException("Unsupported PAK compression: " + entry.Compression);
-        if (entry.Offset < 0 || entry.Offset + entry.StoredBytes > stream.Length) throw new InvalidDataException("Invalid payload range.");
-        stream.Position = entry.Offset;
-        var stored = new byte[entry.StoredBytes];
-        stream.ReadExactly(stored);
+        if (entry.Offset < 0 || entry.Offset + entry.StoredBytes > length) throw new InvalidDataException("Invalid payload range.");
+    }
+
+    private static byte[] Decode(PakEntry entry, byte[] stored, CancellationToken ct)
+    {
         if (entry.Compression == 0)
         {
             if (stored.Length != entry.OriginalBytes) throw new InvalidDataException("Uncompressed length mismatch.");
@@ -137,11 +162,8 @@ public static class PakArchive
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
         var decoded = new byte[entry.OriginalBytes];
         zlib.ReadExactly(decoded);
+        // Reaching the end also makes zlib compare its own Adler-32 checksum of the whole payload.
         if (zlib.ReadByte() != -1) throw new InvalidDataException("Decompressed length mismatch.");
-        uint a = 1, b = 0;
-        foreach (byte value in decoded) { a = (a + value) % 65521; b = (b + a) % 65521; }
-        if ((b << 16 | a) != BinaryPrimitives.ReadUInt32BigEndian(stored.AsSpan(stored.Length - 4)))
-            throw new InvalidDataException("Zlib checksum mismatch.");
         ct.ThrowIfCancellationRequested();
         return decoded;
     }

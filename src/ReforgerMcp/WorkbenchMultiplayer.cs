@@ -99,7 +99,7 @@ public sealed partial class WorkbenchSession
                     next = "After the processes start, log_sessions() lists them with their Workbench, server link and logs." };
                 return result;
             }
-            // Separates this launch from other editors' servers and clients. Only a named instance's own settings are changed.
+            // Separates this launch from other editors' servers and clients. Only a named instance's port and profiles are changed; all launches get -nothrow.
             (int? Port, string? Warning) PrepareGame()
             {
                 string? TryRead(string from, string name)
@@ -113,6 +113,10 @@ public sealed partial class WorkbenchSession
                 int? Holder(int candidate) => owners.Where(o => o.Value.Contains(candidate)).Select(o => (int?)o.Key).FirstOrDefault();
                 if (Managed is not { GamePort: > 0 } instance)
                 {
+                    if (tool == "dedicated") Write("parameters", GameIsolation.Quiet(Read("parameters").GetString() ?? ""));
+                    for (var i = 0; i < count; i++)
+                        if (Read($"peer.{i}.enabled").ToString().Equals("true", StringComparison.OrdinalIgnoreCase))
+                            Write($"peer.{i}.parameters", GameIsolation.Quiet(Read($"peer.{i}.parameters").GetString() ?? ""));
                     if (tool != "dedicated" || !direct) return (null, null);
                     var address = MultiplayerProcess.Option(Read("parameters").GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries), "addr");
                     var configured = int.TryParse(address?.Split(':').Last(), out var explicitPort) ? explicitPort : GameProcesses.DefaultPort;
@@ -134,13 +138,13 @@ public sealed partial class WorkbenchSession
                             joins && Read($"peer.{i}.autoJoin").ToString().Equals("true", StringComparison.OrdinalIgnoreCase) ? "client" : null);
                 return (joins ? instance.GamePort : null, null);
 
-                void Update(string name, string profile, string? option)
+                void Update(string name, string profile, string? option) =>
+                    Write(name, GameIsolation.Apply(Read(name).GetString() ?? "", instance, profile, option, instance.GamePort));
+                void Write(string name, string after)
                 {
-                    var before = Read(name).GetString() ?? "";
-                    var after = GameIsolation.Apply(before, instance, profile, option, instance.GamePort);
-                    if (after == before) return;
+                    if (after == (Read(name).GetString() ?? "")) return;
                     var written = JsonSerializer.SerializeToElement(NativeWorkbench.Execute(process, token, verification: verification, plugin: new(tool, "set", name, after)), Configuration.Json);
-                    if (written.GetProperty("state").GetString() != "updated") throw new InvalidOperationException($"Could not set {name} for instance '{instance.Name}'. Nothing was launched.");
+                    if (written.GetProperty("state").GetString() != "updated") throw new InvalidOperationException($"Could not set {name}. Nothing was launched.");
                 }
             }
             if (!running && !Unsettled() && tool != "peers") return new { state = "already_stopped", processId, tool };

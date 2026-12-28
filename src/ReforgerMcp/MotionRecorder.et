@@ -1,0 +1,34 @@
+GenericEntity {
+ ID "B18409DA1ADF0874"
+ components {
+  RST_MotionRecorderComponent "{AD0CF95E54312467}" {
+   m_aDropProps {
+    RST_DropProp "{795100A29A555101}" {
+     m_sName "metal barrel"
+     m_sModel "{D73D5FE0EEFBCD9B}Assets/Props/Industrial/BarrelMetal_01/BarrelMetal_01.xob"
+     m_fMass 22
+     m_sSurface "{CE9253778DD8FBDE}Common/Materials/Game/metal.gamemat"
+     m_iShape 1
+     m_vAngles 0 0 20
+     m_vSpin 0 0 1.5
+    }
+    RST_DropProp "{795100A29A555102}" {
+     m_sName "wooden pallet"
+     m_sModel "{D7F69BF7D2DCA0A8}Prefabs/Props/Industrial/Pallets/Pallet_01.et"
+     m_fMass 24
+     m_sSurface "{EA270CE454C419FD}Common/Materials/Game/wood.gamemat"
+     m_iShape 1
+     m_vAngles 30 10 0
+    }
+    RST_DropProp "{795100A29A555103}" {
+     m_sName "chair"
+     m_sModel "{B985DF2EA7B3A806}Assets/Props/Furniture/Chair_01/Chair_01.xob"
+     m_fMass 6
+     m_sSurface "{EA270CE454C419FD}Common/Materials/Game/wood.gamemat"
+     m_iShape 1
+     m_vSpin 1 0.5 0
+    }
+   }
+  }
+ }
+}

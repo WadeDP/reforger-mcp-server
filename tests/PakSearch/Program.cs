@@ -80,10 +80,10 @@ File.Delete(Path.Combine(loose, "status-stale.et"));
 Check(status.GetProperty("searchableFiles").GetInt32() == 8, "packed and loose resource/script coverage");
 Check(status.GetProperty("excludedTextFiles").GetInt32() == 2, "binary/invalid UTF-8 exclusions explicit");
 var manifestPath = status.GetProperty("manifest").GetString()!;
-var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+var manifest = ReadManifest(manifestPath);
 var duplicates = manifest["textFiles"]!.AsArray().Where(x => x!["entryId"]!.GetValue<string>().EndsWith("ladder.et") ||
     x!["entryId"]!.GetValue<string>().EndsWith("ladder-copy.et")).ToArray();
-Check(duplicates.Length == 2 && duplicates[0]!["offset"]!.GetValue<long>() == duplicates[1]!["offset"]!.GetValue<long>(), "identical packed content shares storage without merging identities");
+Check(duplicates.Length == 2 && duplicates[0]!["sha256"]!.GetValue<string>() == duplicates[1]!["sha256"]!.GetValue<string>(), "identical packed content keeps both identities");
 var result = Json(await store.SearchText("laddercomponent", "", 0, 2, revision, default));
 Check(result.GetProperty("total").GetInt32() == 6, "case-insensitive matches include scripts, prefabs, worlds and layers");
 Check(result.GetProperty("excludedUnreadableFiles").GetInt32() == 2, "search reports exclusions");
@@ -169,7 +169,7 @@ Check(clipped.GetProperty("files")[0].GetProperty("matches")[0].GetString()!.End
 Check(Json(await pakTools.Search(query: "ladder", revision: revision)).GetProperty("items")[0].ValueKind == JsonValueKind.String, "path search returns entry IDs");
 
 // Refresh reuses unchanged archives, reads changed ones and removes only the catalogue it replaced.
-JsonNode Manifest(JsonElement summary) => JsonNode.Parse(File.ReadAllText(summary.GetProperty("manifest").GetString()!))!;
+JsonNode Manifest(JsonElement summary) => ReadManifest(summary.GetProperty("manifest").GetString()!);
 string Texts(JsonNode m) => string.Join('\n', m["textFiles"]!.AsArray().Select(t => t!["entryId"] + "|" + t["sha256"] + "|" + t["textError"]));
 var unchangedBefore = Json(await store.Prepare(default));
 var beforeManifest = Manifest(unchangedBefore);
@@ -179,11 +179,32 @@ Check(refreshed.GetProperty("reusedArchives").GetInt32() == 1 && Texts(beforeMan
     JsonNode.DeepEquals(beforeManifest["entries"], afterManifest["entries"]) && JsonNode.DeepEquals(beforeManifest["archives"], afterManifest["archives"]),
     "refresh reuses an unchanged archive with an identical catalogue");
 Check(!Directory.Exists(Path.GetDirectoryName(unchangedBefore.GetProperty("manifest").GetString()!)), "refresh removes the catalogue it replaced");
-var storedText = refreshed.GetProperty("textStore").GetString()!;
-using (var damaged = new FileStream(storedText, FileMode.Open, FileAccess.Write)) damaged.WriteByte(42);
-var healed = Json(await store.Prepare(default));
-Check(Texts(Manifest(healed)) == Texts(afterManifest) && Json(await store.SearchText("LadderComponent", "", 0, 10, null, default)).GetProperty("total").GetInt32() == Json(parallel[0]).GetProperty("total").GetInt32(),
-    "refresh reads the archive again instead of copying damaged text");
+var paksDirectory = Path.Combine(config.DataDirectory, "paks");
+Check(Directory.GetFiles(Path.GetDirectoryName(refreshed.GetProperty("manifest").GetString()!)!).Length == 1, "a catalogue stores its index and no copy of the game text");
+var leftover = Directory.CreateDirectory(Path.Combine(paksDirectory, Guid.NewGuid().ToString("N"))).FullName;
+File.WriteAllText(Path.Combine(leftover, "content.bin"), "old copy"); File.WriteAllText(Path.Combine(leftover, "manifest.json"), "{}");
+var foreign = Directory.CreateDirectory(Path.Combine(paksDirectory, Guid.NewGuid().ToString("N"))).FullName;
+File.WriteAllText(Path.Combine(foreign, "content.bin"), "x"); File.WriteAllText(Path.Combine(foreign, "notes.txt"), "keep");
+Directory.CreateDirectory(Path.Combine(paksDirectory, "exports"));
+await store.Prepare(default);
+Check(!Directory.Exists(leftover), "refresh removes catalogues left by earlier versions");
+Check(File.Exists(Path.Combine(foreign, "notes.txt")) && File.Exists(Path.Combine(foreign, "content.bin")) && Directory.Exists(Path.Combine(paksDirectory, "exports")),
+    "refresh keeps exports and folders holding anything else");
+// An upgrade from format 4 keeps its record of unchanged archives.
+var upgradeFrom = Json(await store.Status(default));
+var oldManifest = Manifest(upgradeFrom); oldManifest["format"] = 4;
+foreach (var text in oldManifest["textFiles"]!.AsArray()) text!["offset"] = 0;
+var oldFolder = Path.GetDirectoryName(upgradeFrom.GetProperty("manifest").GetString()!)!;
+File.WriteAllText(Path.Combine(oldFolder, "manifest.json"), oldManifest.ToJsonString()); File.WriteAllText(Path.Combine(oldFolder, "content.bin"), "copy");
+File.Delete(Path.Combine(oldFolder, "manifest.json.gz"));
+var oldPointer = Path.Combine(paksDirectory, "current.json");
+var oldPointerJson = JsonNode.Parse(File.ReadAllText(oldPointer))!;
+oldPointerJson["manifestSha256"] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(oldFolder, "manifest.json")))).ToLowerInvariant();
+File.WriteAllText(oldPointer, oldPointerJson.ToJsonString());
+store = new PakStore(config);
+Check(Json(await store.Status(default)).GetProperty("reason").GetString()!.Contains("upgrade required"), "format 4 asks for preparation");
+var upgraded = Json(await store.Prepare(default));
+Check(upgraded.GetProperty("reusedArchives").GetInt32() == 1 && Texts(Manifest(upgraded)) == Texts(oldManifest) && !Directory.Exists(oldFolder), "upgrade reuses unchanged archives and removes the old text copy");
 var changedFiles = new Dictionary<string, byte[]>(files) { ["added.et"] = Encoding.UTF8.GetBytes("Entity { AddedComponent {} }\n") };
 WritePak(Path.Combine(packed, "sample.pak"), changedFiles);
 await Reject(() => store.SearchText("LadderComponent", "", 0, 10, null, default), "changed archive rejected before refresh");
@@ -195,7 +216,7 @@ WritePak(Path.Combine(packed, "sample.pak"), files);
 status = Json(await store.Prepare(default));
 revision = status.GetProperty("revision").GetString()!;
 store = new PakStore(config);
-Check(Json(await store.SearchText("échelle", "", 0, 10, revision, default)).GetProperty("total").GetInt32() == 1, "restart reuses text store");
+Check(Json(await store.SearchText("échelle", "", 0, 10, revision, default)).GetProperty("total").GetInt32() == 1, "restart reuses the catalogue");
 var local = Path.Combine(loose, "local.et");
 var timestamp = File.GetLastWriteTimeUtc(local);
 File.WriteAllText(local, ladder.Replace("0.33", "0.44"));
@@ -204,17 +225,22 @@ await Reject(() => store.SearchText("x", "", 0, 10, revision, default), "same-si
 status = Json(await store.Prepare(default));
 revision = status.GetProperty("revision").GetString()!;
 Check(Json(await store.SearchText("0.44", "", 0, 10, revision, default)).GetProperty("total").GetInt32() == 1, "refresh observes resource edit");
-var contentPath = status.GetProperty("textStore").GetString()!;
-using (var file = new FileStream(contentPath, FileMode.Open, FileAccess.Write)) file.WriteByte(42);
-await Reject(() => store.SearchText("x", "", 0, 10, revision, default), "corrupt content rejected without source fallback");
+var archivePath = Path.Combine(packed, "sample.pak");
+var archiveTime = File.GetLastWriteTimeUtc(archivePath);
+var archiveBytes = File.ReadAllBytes(archivePath);
+var damagedBytes = Encoding.Latin1.GetBytes(Encoding.Latin1.GetString(archiveBytes).Replace("LadderComponent", "LadderComponenX"));
+Check(!damagedBytes.AsSpan().SequenceEqual(archiveBytes), "damage fixture alters stored text");
+File.WriteAllBytes(archivePath, damagedBytes); File.SetLastWriteTimeUtc(archivePath, archiveTime);
+await Reject(() => new PakStore(config).SearchText("x", "", 0, 10, revision, default), "altered archive text with unchanged size and time rejected");
+File.WriteAllBytes(archivePath, archiveBytes); File.SetLastWriteTimeUtc(archivePath, archiveTime);
 using (var oversized = File.Create(Path.Combine(loose, "oversized.et"))) oversized.SetLength(PakArchive.MaxPayload + 1L);
 status = Json(await store.Prepare(default));
 Check(status.GetProperty("excludedTextFiles").GetInt32() == 3, "oversized resource excluded explicitly without blocking other examples");
 manifestPath = status.GetProperty("manifest").GetString()!;
-manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+manifest = ReadManifest(manifestPath);
 manifest["format"] = 3;
 manifest.AsObject().Remove("textFiles");
-File.WriteAllText(manifestPath, manifest.ToJsonString());
+WriteManifest(manifestPath, manifest);
 var pointerPath = Path.Combine(config.DataDirectory, "paks", "current.json");
 var pointer = JsonNode.Parse(File.ReadAllText(pointerPath))!;
 pointer["manifestSha256"] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(manifestPath))).ToLowerInvariant();
@@ -233,7 +259,7 @@ WritePak(Path.Combine(parallelInput, "parallel.pak"), Enumerable.Range(0, 12).To
 var parallelStore = new PakStore(new Configuration { DataDirectory = Path.Combine(parallelRoot, "store"),
     PakDirectories = new() { ["parallel"] = parallelInput } });
 var parallelStatus = Json(await parallelStore.Prepare(default));
-var parallelContent = parallelStatus.GetProperty("textStore").GetString()!;
+var parallelContent = Path.Combine(parallelInput, "parallel.pak");
 using (var activeCancellation = new CancellationTokenSource())
 {
     bool scanning = false;
@@ -272,6 +298,16 @@ Check(!result.TryGetProperty("items", out _) && result.GetProperty("files").Enum
 Console.WriteLine("Evidence: " + root);
 
 // Small PAC1 fixture with alternating raw/zlib entries exercises the production archive reader.
+static JsonNode ReadManifest(string path)
+{
+    using var packed = new System.IO.Compression.GZipStream(File.OpenRead(path), System.IO.Compression.CompressionMode.Decompress);
+    return JsonNode.Parse(packed)!;
+}
+static void WriteManifest(string path, JsonNode manifest)
+{
+    using var packed = new System.IO.Compression.GZipStream(File.Create(path), System.IO.Compression.CompressionLevel.Fastest);
+    packed.Write(Encoding.UTF8.GetBytes(manifest.ToJsonString()));
+}
 static void WritePak(string path, Dictionary<string, byte[]> files)
 {
     using var stream = File.Create(path);

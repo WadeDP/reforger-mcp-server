@@ -76,14 +76,27 @@ try
     };
     var sample = new ManagedInstance("a", 1, default, 5800, "C:/a.gproj", [], "C:/i", default);
     Check(Workbench.StartInfo(configuration.Workbench, "C:/a.gproj", ["X"]).ArgumentList.SequenceEqual(
-        ["-gproj", "C:/a.gproj", "-scriptAuthorizeAll", "-addons", "X", "-addonsDir", addons]), "shared launch arguments unchanged");
+        ["-gproj", "C:/a.gproj", "-scriptAuthorizeAll", "-addons", "X", "-addonsDir", addons, "-nothrow"]), "shared launch arguments");
     var search = new WorkbenchConfiguration { Executable = "C:/w.exe", AddonDirectories = ["C:/mods", "D:/game/addons"] };
     Check(Workbench.AddonSearch(search, "C:/copies/topic/MyAddon/addon.gproj").SequenceEqual(["C:/copies/topic", "C:/mods", "D:/game/addons"]) &&
         Workbench.AddonSearch(search, "c:/MODS/MyAddon/addon.gproj").Length == 2 && Workbench.AddonSearch(search, "C:/mods/group/MyAddon/addon.gproj").Length == 2 &&
         Workbench.AddonSearch(search, "C:/mods2/MyAddon/addon.gproj")[0] == "C:/mods2", "folder of a working copy is searched before the originals");
     var isolated = Workbench.StartInfo(configuration.Workbench, "C:/a.gproj", [], sample);
     Check(isolated.FileName == Environment.ProcessPath && isolated.ArgumentList.Skip(5).SequenceEqual(
-        ["-forcesettings", sample.SettingsFile, "-profile", "C:/i"]), "instance launches the executable directly with private settings and profile");
+        ["-forcesettings", sample.SettingsFile, "-profile", "C:/i", "-nothrow"]), "instance launches the executable directly with private settings and profile");
+
+    // Test servers.
+    var serverFolder = Directory.CreateDirectory(Path.Combine(root, "Arma Reforger Server")).FullName;
+    var testConfig = configuration.Workbench with { Executable = Path.Combine(root, "Arma Reforger Tools", "Workbench", "w.exe") };
+    Reject<InvalidOperationException>(() => TestServer.Executable(testConfig), "Diagnostic server not found", "missing test server reported");
+    var serverFile = Path.Combine(serverFolder, "ArmaReforgerServerDiag.exe");
+    File.WriteAllText(serverFile, "");
+    Check(TestServer.Executable(testConfig) == serverFile && TestServer.Executable(testConfig with { ServerExecutable = Environment.ProcessPath }) == Environment.ProcessPath, "test server found beside the tools or from configuration");
+    var testArguments = TestServer.StartInfo(testConfig, "C:/copies/topic/MyAddon/addon.gproj", TestServer.DefaultWorld, ["-myTest", "-maxFPS", "30"], 2301, "C:/p").ArgumentList.ToArray();
+    Check(MultiplayerProcess.Option(testArguments, "addonsDir")!.StartsWith(Path.Combine(serverFolder, "addons") + ",C:/copies/topic,") && testArguments.Contains("-nothrow") && testArguments.Contains("-myTest") &&
+        MultiplayerProcess.Option(testArguments, "maxFPS") == "30" && MultiplayerProcess.Option(testArguments, "addr") == "127.0.0.1:2301" && GameProcesses.Role("ArmaReforgerServerDiag", testArguments) == "server",
+        "test server uses its own game data, then copies, and caller arguments win over defaults");
+    Check(GameIsolation.Quiet("") == "-nothrow" && GameIsolation.Quiet("-x 1") == "-x 1 -nothrow" && GameIsolation.Quiet("-NoThrow -x") == "-NoThrow -x", "error dialogs switched off once, other parameters kept");
 
     // Names and ports.
     foreach (var bad in new[] { "", "A", "../x", "-a", "a b", "a\n", new string('a', 33) })
@@ -164,6 +177,7 @@ try
     Check(a.GamePort >= 2101 && b.GamePort >= 2101 && a.GamePort != b.GamePort, "instances have separate game server ports");
     var server = GameIsolation.Apply("-scrDefine X -addr 0.0.0.0:2001", a, "server", "addr", a.GamePort);
     Check(server.StartsWith("-scrDefine X ") && server.EndsWith($" -addr 127.0.0.1:{a.GamePort}") && server.Contains($"-profile \"{a.Directory.Replace('\\', '/')}/server\""), "server keeps own parameters and gets the instance port and profile last");
+    Check(server.Contains(" -nothrow ") && GameIsolation.Apply(server.Replace(" -nothrow", ""), a, "server", "addr", a.GamePort) == server, "parameters from an earlier version are upgraded in place");
     Check(GameIsolation.Apply(server, a, "server", "addr", 2199) == server.Replace($":{a.GamePort}", ":2199"), "reapplying replaces only the managed part");
     Check(GameIsolation.Apply(GameIsolation.Apply("", a, "client1", "client", 2101), a, "client1", null, 0).IndexOf("-client", StringComparison.Ordinal) < 0, "address removed when it does not apply");
     string[] client = ["game.exe", "-client", "-rpl-reconnect", "-profile", "PeerPlugin1", "-reforgerMcp", "a", "-profile", "C:/i/client1", "-client", "127.0.0.1:2105"];

@@ -63,10 +63,12 @@ Each step is cheaper than the next. Fix what it finds before going on.
 
 1. `addon_check(addonDirectory)` for broken links, wrong GUIDs, unknown classes and missing labels. Run it after every resource change. Never invent a GUID: copy the full `{GUID}path` from an installed resource or from the file's own `.meta`.
 2. Reload and fix compile errors.
-3. Play in the editor for behavior. Play and runtime calls return script errors; check them even when it looks right. For anything delayed, use `log_wait` instead of asking again.
+3. Play in the editor for behavior, in the small [`MpTest` world](workbench-workflow.md#choose-the-test-world) unless the test needs another. Play and runtime calls return script errors; check them even when it looks right. For anything delayed, use `log_wait` instead of asking again.
 4. For anything replicated, a dedicated server with two clients: one acts, the other watches. Editor Play runs as authority and hides missing replication.
 5. Join late, then reconnect, and compare the state with the first client.
 6. Try the unhappy cases: death or deletion during the action, two players at once, repeated use, leaving a vehicle, mission end.
+
+Run long tests in `test_server` and [keep working meanwhile](workbench-workflow.md#work-while-a-test-runs) where the next step does not depend on them.
 
 See [Workbench operations](workbench-workflow.md) for how to run steps 2 to 5.
 

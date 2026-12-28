@@ -136,14 +136,18 @@ internal static partial class GameProcesses
         return result;
     }
 
-    // log source "process-<pid>": the exact session of one running server or client.
+    // The log of each server and client seen so far, so a result can be read after the process has ended.
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string Directory, string Session)> Logs = new();
+
+    // log source "process-<pid>": the exact session of one server or client.
     internal static (string Directory, string Session)? Log(string source)
     {
         if (!source.StartsWith(LogSourcePrefix, StringComparison.Ordinal) ||
             !int.TryParse(source.AsSpan(LogSourcePrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var id)) return null;
-        var game = Observe().FirstOrDefault(g => g.ProcessId == id)
-            ?? throw new ArgumentException($"No running Reforger server or client has PID {id}. Logs of closed processes remain under their profile's source.");
-        return game is { LogDirectory: { } directory, LogSession: { } session } ? (directory, session)
+        var game = Observe().FirstOrDefault(g => g.ProcessId == id);
+        if (game is null && Logs.TryGetValue(id, out var ended)) return ended;
+        if (game is null) throw new ArgumentException($"No running Reforger server or client has PID {id}. Logs of closed processes remain under their profile's source.");
+        return game is { LogDirectory: { } directory, LogSession: { } session } ? Logs[id] = (directory, session)
             : throw new InvalidOperationException($"PID {id} has no log session yet.");
     }
 

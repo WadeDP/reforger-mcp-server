@@ -160,6 +160,13 @@ public sealed partial class ConsoleLogs
     private static bool Expected(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception;
     private static JsonArray Texts(IEnumerable<LogEvent> events) => new([.. events.Select(e => (JsonNode?)e.ToString())]);
 
+    // Null for a server or client that has ended but whose log is known.
+    private static Process? Running(int id)
+    {
+        try { return Process.GetProcessById(id); }
+        catch (ArgumentException) when (GameProcesses.Logs.ContainsKey(id)) { return null; }
+    }
+
     // Returns when a line matches, a script error is written, the process ends or the time is up.
     internal async Task<JsonObject> Wait(string? source, int? processId, string? query, bool regex, string? severity, int? startLine,
         bool stopOnScriptError, TimeSpan timeout, CancellationToken ct)
@@ -167,7 +174,8 @@ public sealed partial class ConsoleLogs
         if ((source is null) == (processId is null)) throw new ArgumentException("Supply either source or processId.");
         if (timeout < TimeSpan.FromSeconds(1) || timeout > MaxWait) throw new ArgumentException($"timeoutSeconds must be 1-{MaxWait.TotalSeconds}.");
         var match = Filter(query, regex, severity);
-        using var process = processId is { } id ? Process.GetProcessById(id) : null;
+        using var process = processId is { } id ? Running(id) : null;
+        if (processId is { } gone && process is null) source = Source(null, gone);
         var timer = Stopwatch.StartNew();
         LogFollower? follower = null;
         var matched = new List<LogEvent>();
@@ -177,11 +185,11 @@ public sealed partial class ConsoleLogs
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var exited = process?.HasExited == true; // Read before the log, so the last lines are not missed.
+            var exited = processId is not null && process?.HasExited != false; // Read before the log, so the last lines are not missed.
             try
             {
                 // A log that appears during the wait is read from its beginning.
-                follower ??= new(process is null ? LogPath(source!) : ProcessLog(process), startLine ?? (problem is null ? null : 1));
+                follower ??= new(process is null ? LogPath(source!) : ProcessLog(process), startLine ?? (problem is null && !exited ? null : 1));
             }
             catch (InvalidOperationException ex) { problem = ex.Message; }
             if (follower is not null)

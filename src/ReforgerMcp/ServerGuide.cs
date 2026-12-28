@@ -5,13 +5,14 @@ namespace ReforgerMcp;
 internal static class ServerGuide
 {
     internal const string Text = """
-        Arma Reforger modding: game source research, addon checks, Enfusion Workbench control, live testing, logs and captures. Use the reforger skill as well if it is available.
+        Arma Reforger modding: game source research, addon checks, Enfusion Workbench control, live testing, logs and captures. Also use the reforger skill if available.
 
         Which tools to look for:
-        - Game scripts, prefabs, configs, layouts: script_api (class or method), pak_resolve (prefab merged with its parents), pak_search_text, pak_search, pak_read. Look things up here instead of guessing Enforce Script or engine names.
+        - Game scripts, prefabs, configs, layouts: script_api (class or method), pak_resolve (prefab merged with its parents), pak_search_text, pak_search, pak_read. Do not guess names.
         - Check an addon on disk for broken links, GUIDs, classes and labels: addon_check.
         - Editor: workbench_status, workbench_open_project, workbench_runtime_setup, workbench_reload_scripts, workbench_open_world, workbench_play, and entity and prefab tools.
         - Live game: workbench_runtime_inspect, workbench_runtime_call (batch with calls), workbench_multiplayer, log_read, log_wait.
+        - Long or automated tests: test_server runs an addon without an editor while you keep working.
         - Seeing it: capture_windows, capture_screenshot, workbench_camera. Native engine internals: engine_* tools.
 
         Rules:
