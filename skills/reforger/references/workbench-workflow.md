@@ -31,9 +31,9 @@ Several chats work at the same time. All of them share one MCP server, and each 
 | What you see | Do this |
 | --- | --- |
 | An editor this chat opened | Keep using it. |
-| No editor running | Open a named instance anyway, so a later chat or Gray can open theirs beside it. |
-| Only other editors: another instance, or one without an `instance` name | Leave them alone and open your own named instance. An unnamed editor is Gray's unless Gray tells you to use it. |
-| The addon you will edit is loaded in another editor, as its project or as a dependency (`workbench_project_context` lists both) | Do not open the same folder again; both editors would write the same files. For work that can be split, use [a separate copy](#two-editors-on-one-addon). Otherwise do the work that needs no editor, tell Gray which editor has it, and ask whether to use that editor or wait. |
+| No editor running | Open a named instance anyway, so a later chat or the user can open theirs beside it. |
+| Only other editors: another instance, or one without an `instance` name | Leave them alone and open your own named instance. An unnamed editor is the user's unless they tell you to use it. |
+| The addon you will edit is loaded in another editor, as its project or as a dependency (`workbench_project_context` lists both) | Do not open the same folder again; both editors would write the same files. For work that can be split, use [a separate copy](#two-editors-on-one-addon). Otherwise do the work that needs no editor, tell the user which editor has it, and ask whether to use that editor or wait. |
 
 **Open yours**
 
@@ -61,10 +61,10 @@ Two chats can work on one addon, for example models in one and scripts in the ot
 
 1. **Split by file.** Agree which chat owns which folders. Scripts and `.conf` text usually merge. Give each `.et`, `.layout`, `.ent`, `.xob`, texture and sound file one owner, because two edits of it rarely merge well.
 2. **Make the copies** with the server repository's script: `scripts/new-addon-workspace.ps1 -Topic <topic> -Addon <addon folder>,<test project folder>`. It puts them in `Documents/My Games/ArmaReforgerWorkbench/workspaces/<topic>`, outside the addon folders. Git addons get their own branch `workspace/<topic>`; others are plain copies.
-3. **Include every addon you edit or test with.** Test projects belong beside the addon they depend on; without a copy, the test project loads the original addon. If the script reports uncommitted changes, ask Gray whether to commit them first. A copy without them may not even compile.
+3. **Include every addon you edit or test with.** Test projects belong beside the addon they depend on; without a copy, the test project loads the original addon. If the script reports uncommitted changes, ask the user whether to commit them first. A copy without them may not even compile.
 4. **Open the copied project** as your own instance. Neighbors in its `<topic>` folder win over originals with the same GUID.
 5. **Verify before you edit**: in `workbench_project_context`, the `root` of every addon you copied must be in your `<topic>` folder. If not, stop.
-6. **Bring it together.** Commit new resources with their `.meta` files, so their GUIDs stay the same. Do not merge `resourceDatabase.rdb`: on a conflict keep either version, because Workbench rebuilds it. Merge one branch at a time in the original folder, run `addon_check`, reload, and test the combined result once. Bring changes of plain copies back by hand. When the work is merged and Gray agrees, use `git worktree remove`.
+6. **Bring it together.** Commit new resources with their `.meta` files, so their GUIDs stay the same. Do not merge `resourceDatabase.rdb`: on a conflict keep either version, because Workbench rebuilds it. Merge one branch at a time in the original folder, run `addon_check`, reload, and test the combined result once. Bring changes of plain copies back by hand. When the work is merged and the user agrees, use `git worktree remove`.
 
 Search tools read the original folder, not the copy. Read your copy's own files directly, and pass its folder to `addon_check`.
 
